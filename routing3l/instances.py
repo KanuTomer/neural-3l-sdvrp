@@ -1,0 +1,99 @@
+"""Random problem instances where 3D loading actually limits each truck.
+
+Layout matches the dissertation's *_merged_with_boxes_norm.json files: ``customers[0]`` is
+the depot, every other customer lists its ``assigned_boxes``, and ``boxes`` holds sizes in mm.
+
+Box sizes use the dissertation's ranges (VRP/box_generator.py: length 50-800, width 50-500,
+height 20-300 mm), multiplied by ``BOX_SCALE``. At 2.3x a 4.0 x 1.8 x 1.8 m truck holds about
+14 customers before the packer refuses (measured during the audit), so 20-50 customers need
+about 2-4 trucks.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+from typing import Any
+
+from routing3l.packer import pack_best_of_4
+
+GENERATOR_VERSION = "0.1.0"
+CONTAINER = {"L": 4000.0, "W": 1800.0, "H": 1800.0}
+BOX_SCALE = 2.3
+LENGTH_RANGE = (50.0, 800.0)
+WIDTH_RANGE = (50.0, 500.0)
+HEIGHT_RANGE = (20.0, 300.0)
+BOXES_PER_CUSTOMER = (1, 4)
+GRID = 1000  # customer coordinates are integers in [0, GRID]
+
+
+def _random_box(rng: random.Random, box_id: str, scale: float) -> dict[str, Any]:
+    return {
+        "box_id": box_id,
+        "length": round(rng.uniform(*LENGTH_RANGE) * scale, 2),
+        "width": round(rng.uniform(*WIDTH_RANGE) * scale, 2),
+        "height": round(rng.uniform(*HEIGHT_RANGE) * scale, 2),
+    }
+
+
+def generate_instance(num_customers: int, seed: int, box_scale: float = BOX_SCALE) -> dict[str, Any]:
+    """Build one instance. The same (num_customers, seed, box_scale) always gives the same result."""
+    rng = random.Random(seed)
+    depot = {"customer_id": 0, "x": rng.randint(0, GRID), "y": rng.randint(0, GRID), "is_depot": True,
+             "assigned_boxes": []}
+    customers = [depot]
+    boxes: list[dict[str, Any]] = []
+    resampled = 0
+    for cid in range(1, num_customers + 1):
+        x, y = rng.randint(0, GRID), rng.randint(0, GRID)
+        count = rng.randint(*BOXES_PER_CUSTOMER)
+        while True:
+            own = [_random_box(rng, f"c{cid}_b{k}", box_scale) for k in range(count)]
+            # Every customer must fit in an empty truck on its own, otherwise no solution exists.
+            if pack_best_of_4(CONTAINER, own)["feasible"]:
+                break
+            resampled += 1
+        boxes.extend(own)
+        customers.append({"customer_id": cid, "x": x, "y": y, "is_depot": False,
+                          "assigned_boxes": [b["box_id"] for b in own]})
+    return {
+        "name": f"R{num_customers}_s{seed}",
+        "num_customers": num_customers,
+        "seed": seed,
+        "box_scale": box_scale,
+        "generator_version": GENERATOR_VERSION,
+        "container": dict(CONTAINER),
+        "customers": customers,
+        "boxes": boxes,
+        "resampled_customers": resampled,
+    }
+
+
+def save_instances(instances: list[dict[str, Any]], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(instances), encoding="utf-8")
+
+
+def load_instances(path: Path) -> list[dict[str, Any]]:
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    return data if isinstance(data, list) else [data]
+
+
+class Instance:
+    """Fast lookups over an instance dict: depot position, each customer's position and boxes."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.data = data
+        self.container = {k: float(v) for k, v in data["container"].items()}
+        box_map = {b["box_id"]: b for b in data["boxes"]}
+        depot = data["customers"][0]
+        self.depot_xy = (float(depot["x"]), float(depot["y"]))
+        self.customer_ids: list[int] = []
+        self.xy: dict[int, tuple[float, float]] = {}
+        self.boxes: dict[int, list[dict[str, Any]]] = {}
+        for c in data["customers"][1:]:
+            cid = c["customer_id"]
+            self.customer_ids.append(cid)
+            self.xy[cid] = (float(c["x"]), float(c["y"]))
+            self.boxes[cid] = [box_map[b] for b in c["assigned_boxes"]]
