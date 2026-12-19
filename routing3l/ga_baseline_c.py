@@ -18,7 +18,7 @@ from __future__ import annotations
 import random
 import time
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Callable
 
 from routing3l import packer
 from routing3l.instances import Instance
@@ -97,6 +97,9 @@ class PackingDecoder:
             routes.append(current)
         return routes
 
+    def decode_many(self, orders: list[list[int]]) -> list[list[list[int]]]:
+        return [self.decode(o) for o in orders]
+
 
 def score_routes(inst: Instance, decoder: PackingDecoder, routes: list[list[int]]) -> float:
     distance = sum(route_distance(inst, r) for r in routes)
@@ -104,11 +107,18 @@ def score_routes(inst: Instance, decoder: PackingDecoder, routes: list[list[int]
     return distance + PENALTY_ALPHA * infeasible
 
 
-def run_ga(instance_data: dict[str, Any], config: GAConfig = GAConfig()) -> dict[str, Any]:
-    """Run baseline C on one instance; return the best solution, checked by evaluate_solution."""
+def run_ga(
+    instance_data: dict[str, Any],
+    config: GAConfig = GAConfig(),
+    make_decoder: Callable[[Instance], PackingDecoder] | None = None,
+    method: str = "baseline_c_packing_decoder",
+) -> dict[str, Any]:
+    """Run baseline C on one instance; return the best solution, checked by evaluate_solution.
+
+    make_decoder swaps in another decoder (routing3l/predict_decoder.py); the GA itself is the same."""
     rng = random.Random(config.seed)
     inst = Instance(instance_data)
-    decoder = PackingDecoder(inst)
+    decoder = (make_decoder or PackingDecoder)(inst)
     calls_before, seconds_before = packer.STATS.calls, packer.STATS.seconds
     start = time.perf_counter()
 
@@ -117,13 +127,15 @@ def run_ga(instance_data: dict[str, Any], config: GAConfig = GAConfig()) -> dict
     population += [ids[:], ids[::-1]]
 
     best_score, best_order, history = float("inf"), ids[:], []
+    history_seconds = []
     elite_count = max(4, int(0.05 * config.pop_size))
     for _ in range(config.gens):
-        scores = [score_routes(inst, decoder, decoder.decode(ind)) for ind in population]
+        scores = [score_routes(inst, decoder, routes) for routes in decoder.decode_many(population)]
         ranked = sorted(range(len(population)), key=scores.__getitem__)
         if scores[ranked[0]] < best_score:
             best_score, best_order = scores[ranked[0]], population[ranked[0]][:]
         history.append(best_score)
+        history_seconds.append(round(time.perf_counter() - start, 3))
 
         new_population = [population[i][:] for i in ranked[:elite_count]]
         while len(new_population) < config.pop_size:
@@ -139,7 +151,7 @@ def run_ga(instance_data: dict[str, Any], config: GAConfig = GAConfig()) -> dict
     routes = decoder.decode(best_order)
     checked = evaluate_solution(inst, routes)  # independent re-check with the one packer
     return {
-        "method": "baseline_c_packing_decoder",
+        "method": method,
         "instance": instance_data.get("name"),
         "config": asdict(config),
         "best_score": best_score,
@@ -149,6 +161,7 @@ def run_ga(instance_data: dict[str, Any], config: GAConfig = GAConfig()) -> dict
         "mean_fill": checked["mean_fill"],
         "routes": routes,
         "history": history,
+        "history_seconds": history_seconds,
         "runtime_seconds": runtime,
         "packer_calls": packer_calls,
         "packer_seconds": packer_seconds,
