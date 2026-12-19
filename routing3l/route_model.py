@@ -1,0 +1,126 @@
+"""The neural route builder: an attention model that picks the next customer, one at a time.
+
+Same idea as Kool et al. (2019) and POMO (Kwon et al., 2020), with 3D loading added.
+
+  Encoder (once per instance): every customer and the depot becomes a vector. Attention layers
+    let each one look at all the others, so a customer's vector also says who is nearby and how
+    big their boxes are.
+  Decoder (once per step): from where the truck is and what it carries, score every allowed
+    next stop. A softmax turns the scores into probabilities.
+
+Besides the vectors, each possible stop gets a few plain numbers (how far, how far from home,
+the stage 1 tiny network's P(fit)). They go through a very small network and are added to the
+score, so the model doesn't have to rediscover distance from coordinates.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from routing3l.instances import GRID
+from routing3l.simulator import InstanceBatch, LoadCheck, MLPCheck, RouteSimulator, add_totals
+
+TOTALS = 14     # running totals, see fit_mlp.py
+PAIR_FEATS = 5
+CLIP = 10.0     # scores are squashed to +-10 so early training keeps exploring
+
+
+class EncoderLayer(nn.Module):
+    def __init__(self, d: int, heads: int) -> None:
+        super().__init__()
+        self.heads = heads
+        self.norm1, self.norm2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.qkv, self.out = nn.Linear(d, 3 * d), nn.Linear(d, d)
+        self.ff = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
+
+    def forward(self, h: torch.Tensor) -> torch.Tensor:
+        q, k, v = (_heads(x, self.heads) for x in self.qkv(self.norm1(h)).chunk(3, -1))
+        h = h + self.out(_unheads(F.scaled_dot_product_attention(q, k, v)))
+        return h + self.ff(self.norm2(h))
+
+
+def _heads(x: torch.Tensor, heads: int) -> torch.Tensor:
+    return x.unflatten(-1, (heads, -1)).transpose(1, 2)
+
+
+def _unheads(x: torch.Tensor) -> torch.Tensor:
+    return x.transpose(1, 2).flatten(2)
+
+
+class RouteNet(nn.Module):
+    def __init__(self, d_model: int = 128, layers: int = 3, heads: int = 8) -> None:
+        super().__init__()
+        self.config = {"d_model": d_model, "layers": layers, "heads": heads}
+        self.heads = heads
+        self.depot_in = nn.Linear(2, d_model)
+        self.customer_in = nn.Linear(2 + 1 + TOTALS, d_model)  # position, distance from depot, box totals
+        self.encoder = nn.Sequential(*[EncoderLayer(d_model, heads) for _ in range(layers)], nn.LayerNorm(d_model))
+        self.keys = nn.Linear(d_model, 3 * d_model, bias=False)
+        self.context = nn.Linear(2 * d_model + TOTALS + 2, d_model)
+        self.mix = nn.Linear(d_model, d_model)
+        self.pair = nn.Sequential(nn.Linear(PAIR_FEATS, 32), nn.GELU(), nn.Linear(32, 1))
+
+    def encode(self, batch: InstanceBatch) -> "Encoded":
+        xy = batch.xy / GRID
+        dist = torch.cdist(xy, xy)
+        customers = torch.cat([xy[:, 1:], dist[:, 1:, :1], batch.totals[:, 1:]], -1)
+        h = self.encoder(torch.cat([self.depot_in(xy[:, :1]), self.customer_in(customers)], 1))
+        k, v, pointer = self.keys(h).chunk(3, -1)
+        return Encoded(h, h.mean(1, keepdim=True), _heads(k, self.heads), _heads(v, self.heads), pointer, dist)
+
+    def scores(self, enc: "Encoded", sim: RouteSimulator, fit: MLPCheck) -> torch.Tensor:
+        """Log-probability of every next stop, [B, K, N+1]; -inf where not allowed."""
+        batch, allowed = sim.batch, sim.allowed()
+        b, at = sim._b, sim.position
+        loaded = (sim.load_count > 0).float()
+        left = (~sim.served).float().mean(-1)
+        context = self.context(torch.cat([enc.nodes[b, at], enc.mean.expand(-1, sim.K, -1), sim.totals,
+                                          loaded[..., None], left[..., None]], -1))
+        look = F.scaled_dot_product_attention(_heads(context, self.heads), enc.k, enc.v, attn_mask=allowed[:, None])
+        query = context + self.mix(_unheads(look))
+        score = CLIP * torch.tanh(query @ enc.pointer.transpose(1, 2) / query.shape[-1] ** 0.5)
+
+        with torch.no_grad():
+            p_fit = fit.prob_of(add_totals(sim.totals[:, :, None], batch.totals[:, None]))
+            here, home = enc.dist[b, at], enc.dist[:, 0][:, None].expand(-1, sim.K, -1)  # to each stop; stop to depot
+            back = home.gather(-1, at[..., None]).expand_as(here)                        # from here to the depot
+            pair = torch.stack([here, home, back, p_fit, loaded[..., None].expand_as(here)], -1)
+        score = score + self.pair(pair).squeeze(-1)
+        return torch.log_softmax(score.masked_fill(~allowed, -torch.inf), -1)
+
+
+@dataclass
+class Encoded:
+    nodes: torch.Tensor    # [B, N+1, d]
+    mean: torch.Tensor     # [B, 1, d]
+    k: torch.Tensor        # [B, heads, N+1, d/heads]
+    v: torch.Tensor
+    pointer: torch.Tensor  # [B, N+1, d]
+    dist: torch.Tensor     # [B, N+1, N+1], grid units / GRID
+
+
+def build_routes(model: RouteNet, batch: InstanceBatch, check: LoadCheck, fit: MLPCheck,
+                 greedy: bool) -> tuple[RouteSimulator, torch.Tensor]:
+    """Solve each instance N times, the k-th time starting with customer k.
+
+    `check` decides what really fits; `fit` is only the tiny network behind the P(fit) input.
+    greedy: always take the most likely stop; otherwise sample. Returns the finished simulator
+    and the log-probability of each rollout's choices [B, N] (the forced first stop isn't counted).
+    """
+    sim = RouteSimulator(batch, batch.N, check)
+    enc = model.encode(batch)
+    total = torch.zeros((batch.B, batch.N), device=batch.device)
+    sim.step(torch.arange(1, batch.N + 1, device=batch.device).expand(batch.B, -1))
+    while not sim.finished.all():
+        logp = model.scores(enc, sim, fit)
+        if greedy:
+            action = logp.argmax(-1)
+        else:
+            action = torch.multinomial(logp.detach().exp().flatten(0, 1), 1).view(batch.B, batch.N)
+        total = total + logp.gather(-1, action[..., None]).squeeze(-1)
+        with torch.no_grad():
+            sim.step(action)
+    return sim, total

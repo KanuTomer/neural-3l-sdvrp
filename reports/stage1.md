@@ -2,6 +2,8 @@
 
 **Short answer: yes, at a cost.** With a small neural network guessing where each truck fills up, the genetic algorithm (GA) ran a median 2.9× faster on 100 test instances. There was no clear change in distance, but 27 of the 100 solutions needed one extra truck, and none needed fewer. Most of the speed-up comes from the guess-then-check method: a simple 14-feature rule gives a similar one. The network's own contribution is modest, at about 1.9% shorter routes than the rule.
 
+**The GA itself is a weak reference, though.** A classical method from 1964, plus a simple clean-up step, finds routes 23% shorter than the packer-only GA in about half a second (section 7). So stage 1 shows that a fit predictor speeds up *this* GA. It does not show a good way to plan routes.
+
 | 50 customers, 1000 generations, 100 test instances | Packer only | 14-feature rule | Attention network |
 |---|---|---|---|
 | Median time | 186 s | 53 s | 60 s |
@@ -146,26 +148,53 @@ This compares the best distance found so far when both are stopped at the same m
 | 180 s | 2% longer | about equal |
 | 240 s | 3% longer | 1% longer (within the margin of error) |
 
-**The predictor reaches good routes sooner; it doesn't find better ones in the end.** A run that finished early keeps its final result in this table. I didn't test whether the saved time could be spent on more generations to get better final routes.
+**The predictor reaches the GA's level sooner; it doesn't find better routes in the end.** A run that finished early keeps its final result in this table. I didn't test whether the saved time could be spent on more generations to get better final routes.
 
-## 7. Limits of these results
+## 7. How good is the GA? A check against classical methods
+
+*Added after the first version of this report.* Everything above compares the GA with itself. To see how good its routes are, I ran two well-known methods that don't learn, each with and without a clean-up step. They use the same 100 test instances and the same packer.
+
+- **Nearest customer:** always drive to the closest unserved customer; when its boxes don't fit, send the truck home and start a new one.
+- **Savings** (Clarke and Wright, 1964): start with one truck per customer, then keep joining the trips that save the most distance, as long as the boxes fit.
+- **2-opt** (the clean-up step): reverse any section of a route if that makes it shorter. Customers never change truck.
+
+| 50 customers | Mean distance | Change vs packer-only GA | Shorter than the GA on | Mean trucks | Median time |
+|---|---|---|---|---|---|
+| GA, packer only, 1000 generations | 10,881 | – | – | 4.19 | 186 s |
+| GA with attention network | 10,972 | +1.1% ± 0.9 | 50 of 100 | 4.46 | 60 s |
+| Nearest customer | 10,463 | −3.7% ± 1.0 | 63 of 100 | 4.84 | 0.03 s |
+| Nearest customer + 2-opt | 9,960 | −8.4% ± 0.9 | 83 of 100 | 4.84 | 0.05 s |
+| Savings | 8,459 | −22.2% ± 0.6 | 100 of 100 | 4.30 | 0.43 s |
+| **Savings + 2-opt** | **8,366** | **−23.0% ± 0.6** | **100 of 100** | 4.30 | 0.43 s |
+
+No method produced an infeasible route. Savings + 2-opt is also 18.5% shorter than the best of three GA seeds. The GA's one advantage is trucks: it uses slightly fewer (4.19 against 4.30).
+
+With 20 customers and 200 generations the GA does better. It beats nearest customer (5,103 against 5,792), but savings + 2-opt is still 6.6% ± 0.7 shorter (4,753).
+
+**A likely reason** is that the GA starts from random orderings and changes them by random mixing and swapping, without looking at where customers are. The classical methods use the distances directly. I haven't tested this explanation, or whether a better-designed GA would close the gap.
+
+## 8. Limits of these results
 
 - **One GA seed on the test set.** In the baseline, changing only the seed typically moved distance by about 10.6% between the best and worst of three seeds. Averaging over 100 instances reduces this effect but doesn't remove it.
 - **One instance type.** The predictor was trained and tested on 50-customer instances with the same box sizes and the same truck. It hasn't been tested on others.
 - **One threshold on the test set.** Only τ = 0.5 was tested. The volume rule and tiny network were not run there.
 - **Development overlap.** The 10 development instances come from the validation split, which was also used to choose when to stop training. The 100 test instances were not used for any training or choice.
 - **One laptop.** Times were measured with 8 runs in parallel, so treat the speed-ups as more reliable than the seconds.
-- **The dissertation's proposed model isn't compared yet.** The brief asks for it as well as baseline C.
+- **The dissertation's proposed model isn't compared yet.** The brief asks for it as well as baseline C. It also scores routes on fill and balance, not only distance, and limits trucks by box count, so it needs adapting first.
 
 **Check on the runs:** the packer-only runs reproduced the earlier baseline exactly, generation by generation, on all 100 instances.
 
-## 8. Conclusion
+## 9. Conclusion
 
-The predictor passes the stage 1 test: it makes the GA about three times faster, and every load is still confirmed by the packer. It suits a demo, where someone is waiting and an answer after 30–60 seconds matters. It isn't a good choice when there is plenty of time or when each truck is expensive; packer-only is better there.
+The predictor passes the stage 1 test as it was set: it makes the GA about three times faster, and every load is still confirmed by the packer.
 
-The fair claim for the neural network is narrow: it predicts loading much better than simple rules, but inside this GA that gives only slightly shorter routes than a 14-feature rule.
+Two things limit what that is worth:
+- **The network adds little here.** It predicts loading much better than simple rules, but inside this GA that gives only slightly shorter routes than a 14-feature rule.
+- **The GA is not the method to use.** Savings + 2-opt gives much shorter routes in under a second. An earlier version of this report suggested the faster GA for a demo; that advice was wrong.
 
-## 9. Reproducing this
+Stage 2 will therefore be judged against savings + 2-opt as well as baseline C. The fit predictor may be more useful there, because training a route builder needs millions of loading checks.
+
+## 10. Reproducing this
 
 Run these from the project folder with the project's Python environment. Training needs the dataset, which isn't in the repository because of its size, so build it first.
 
@@ -177,9 +206,12 @@ Run these from the project folder with the project's Python environment. Trainin
 | Train the small attention network | `python scripts/train_fit_model.py --d-model 32 --layers 2 --out results/fit_model_small.pt` |
 | Run the test comparison (about 65 minutes) | `python scripts/compare_predictors_in_ga.py --test-set data/test_R50.json --instances 100 --gens 1000 --workers 8 --settings packer logistic:0.5 fitnet:0.5 --out results/test_R50_predictors_in_ga.jsonl` |
 | Recompute the test-set statistics (a few seconds) | `python scripts/analyze_test_comparison.py` |
+| Run the classical methods, 50 customers (a few seconds) | `python scripts/run_heuristics.py --test-set data/test_R50.json --ga-runs results/test_R50_baseline_c_1000gen.jsonl` |
+| Run the classical methods, 20 customers (a few seconds) | `python scripts/run_heuristics.py --test-set data/test_R20.json --ga-runs results/test_R20_baseline_c.jsonl` |
 
 Saved runs are in `results/`:
 - **Baseline:** `test_R20_baseline_c.jsonl`, `test_R50_baseline_c.jsonl`, `test_R50_baseline_c_1000gen.jsonl`
 - **Profile:** `profile_R50.jsonl`
 - **Development:** `simple_rules_in_ga_dev.jsonl`, and `predictors_in_ga_dev_timing.jsonl` for attention at τ 0.3
 - **Test:** `test_R50_predictors_in_ga.jsonl`
+- **Classical methods:** `test_R20_heuristics.jsonl`, `test_R50_heuristics.jsonl`
