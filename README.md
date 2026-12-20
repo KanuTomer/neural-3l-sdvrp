@@ -12,10 +12,10 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
 ## What's here
 1. **Fit predictors.** Packing is the slow part of the GA. A small network guesses where each truck fills up, and the packer confirms every truck.
 2. **Neural route builder.** An attention model picks the next customer one at a time. It learns by reinforcement learning, with no example solutions. It solves each problem once from every starting customer and keeps the shortest result.
-3. **Baselines.** The dissertation's baseline GA, nearest customer, and Clarke-Wright savings with 2-opt.
+3. **Methods to compare with.** The dissertation's baseline GA (baseline C) and its improved proposed model, nearest customer, and Clarke-Wright savings with 2-opt.
 
-## Results (v0.2.0)
-Every truck in these results was confirmed by the real packer. Times are from one laptop (RTX 4050 GPU).
+## Results
+Every truck in these results was confirmed by the real packer. Times are medians from one laptop (RTX 4050 GPU). Only the route builder uses the GPU.
 
 **Fit predictor inside the GA**, on 100 test problems with 50 customers:
 
@@ -25,16 +25,22 @@ Every truck in these results was confirmed by the real packer. Times are from on
 | GA + attention network | 60 s | 1.1% longer (±0.9) | 4.46 |
 | Savings + 2-opt (classical) | 0.4 s | **23% shorter** | 4.30 |
 
-The network makes the GA about 3 times faster, but this GA is a weak reference: a classical method beats it easily. [reports/stage1.md](reports/stage1.md) has the full story.
+Here ± is one standard error. The network makes the GA about 3 times faster, but this GA is a weak reference: a classical method beats it easily. [reports/stage1.md](reports/stage1.md) has the full story.
 
-**Neural route builder with 2-opt, against savings + 2-opt**, on new development problems:
+**Every method**, on 100 test problems per size:
 
-| | Distance | Trucks | Time per problem |
-|---|---|---|---|
-| 20 customers (500 problems) | **1.7% shorter** (±0.35) | 2.10 vs **2.05** | 0.17 s vs **0.03 s** |
-| 50 customers (200 problems) | 0.4% shorter (±0.53), a tie | 4.47 vs **4.23** | 0.67 s vs **0.30 s** |
+| | 20 customers: distance | Trucks | Time | 50 customers: distance | Trucks | Time |
+|---|---|---|---|---|---|---|
+| **Neural route builder + 2-opt** | **4,691** | 2.18 | 0.15 s | **8,327** | 4.60 | 0.72 s |
+| Savings + 2-opt (classical) | 4,753 | 2.10 | 0.03 s | 8,366 | 4.30 | 0.28 s |
+| Dissertation's proposed model (GA) | 4,877 | **2.00** | 36 s | 9,582 | **4.03** | 250 s |
+| Dissertation's baseline C (GA) | 5,039 | 2.01 | 20 s | 10,881 | 4.19 | 233 s |
 
-The network finds slightly shorter routes with 20 customers and ties with 50. It uses more trucks and is slower at both sizes, even though it uses the GPU and savings + 2-opt doesn't. It has not been run on the test sets yet.
+- **Against the GAs,** the network finds shorter routes in under a second, but it uses more trucks. With 50 customers it is 13% shorter than the proposed model (±1.2).
+- **Against savings + 2-opt,** it is 1.2% shorter (±0.8) with 20 customers and tied with 50 (0.5% shorter, ±0.8). It uses more trucks and is slower, so it is not a clear improvement on this classical method.
+- **The proposed model** beats baseline C at both sizes and uses the fewest trucks.
+
+Here ± is a 95% margin. The network also needed 1.5 hours of training for 20 customers and 2 more for 50. [reports/stage2.md](reports/stage2.md) has the full story.
 
 ## Setup
 Tested with Python 3.11 on Windows 11.
@@ -76,6 +82,9 @@ python scripts/run_baseline_c.py --test-set data/test_R20.json --limit 8 --worke
 # Recompute the statistics in the stage 1 report
 python scripts/analyze_test_comparison.py
 
+# Print the final test's results from the saved runs
+python scripts/run_final_test.py --report-only
+
 # Train a route builder for 5 minutes
 python scripts/train_route_model.py --minutes 5 --out results/my_model.pt
 ```
@@ -87,7 +96,7 @@ The dataset for training the fit predictors is not included; `scripts/build_fit_
 ## Layout
 | Folder | Contents |
 |---|---|
-| `routing3l/` | Packer, problem generator, GA, classical methods, fit predictors, GPU simulator, route model |
+| `routing3l/` | Packer, problem generator, GAs, classical methods, fit predictors, GPU simulator, route model |
 | `scripts/` | Training, scoring and analysis |
 | `data/` | Two fixed test sets of 100 problems each |
 | `results/` | Trained models and saved results |
@@ -97,7 +106,6 @@ The dataset for training the fit predictors is not included; `scripts/build_fit_
 Training, development and test problems use separate random seeds, so no model is tested on a problem it trained on.
 
 ## Next
-- Run the route builder on the test sets, alongside the dissertation's proposed model
 - Split delivery
 - A demo app
 
