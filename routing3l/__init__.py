@@ -1,3 +1,3 @@
 """Neural vs genetic routing with 3D truck loading."""
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
