@@ -78,11 +78,14 @@ class PackingDecoder:
         if hit is not None:
             self.cache_hits += 1
             return hit
-        result = packer.pack_best_of_4(self.inst.container, route_boxes(self.inst, route))["feasible"]
+        result = self._loads(route)
         if len(self.cache) >= self.cache_limit:
             self.cache.clear()
         self.cache[key] = result
         return result
+
+    def _loads(self, route: list[int]) -> bool:
+        return packer.pack_best_of_4(self.inst.container, route_boxes(self.inst, route))["feasible"]
 
     def decode(self, order: list[int]) -> list[list[int]]:
         routes: list[list[int]] = []
@@ -112,10 +115,12 @@ def run_ga(
     config: GAConfig = GAConfig(),
     make_decoder: Callable[[Instance], PackingDecoder] | None = None,
     method: str = "baseline_c_packing_decoder",
+    allow_split: bool = False,
 ) -> dict[str, Any]:
     """Run baseline C on one instance; return the best solution, checked by evaluate_solution.
 
-    make_decoder swaps in another decoder (routing3l/predict_decoder.py); the GA itself is the same."""
+    make_decoder swaps in another decoder (routing3l/predict_decoder.py, or routing3l/split.py with
+    allow_split); the GA itself is the same."""
     rng = random.Random(config.seed)
     inst = Instance(instance_data)
     decoder = (make_decoder or PackingDecoder)(inst)
@@ -149,7 +154,7 @@ def run_ga(
     packer_calls = packer.STATS.calls - calls_before
     packer_seconds = packer.STATS.seconds - seconds_before
     routes = decoder.decode(best_order)
-    checked = evaluate_solution(inst, routes)  # independent re-check with the one packer
+    checked = evaluate_solution(inst, routes, allow_split)  # independent re-check with the one packer
     return {
         "method": method,
         "instance": instance_data.get("name"),

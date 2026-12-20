@@ -1,5 +1,7 @@
 # Stage 2 report: can a neural network build the routes itself?
 
+> **Correction, added in stage 3:** the packer has since been compiled, and the solving times below no longer hold. With 50 customers the GAs now take 4–6 s, the network 0.18 s and savings + 2-opt 0.004 s, all with the same routes as before. With a stronger clean-up for every method, two findings also change. See [stage3.md](stage3.md), sections 4 and 7.
+
 **Short answer: yes, but it only roughly matches a simple classical method.** On 200 new test problems, the network with a clean-up step (2-opt) found shorter routes than both genetic algorithms (GAs). It took under a second per problem; the GAs took 20 seconds to 4 minutes. Against savings + 2-opt, a classical method from 1964, it was 1.2% shorter with 20 customers and tied with 50. **It used more trucks than savings and both GAs**, at both sizes.
 
 **The dissertation's proposed model keeps its advantage with real 3D loading.** It beat baseline C on distance at both sizes, and it used the fewest trucks of all the methods.

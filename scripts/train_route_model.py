@@ -16,8 +16,14 @@ Seeds: training from 10,000,000 (never repeated), development 2,000,000+, test 1
 The learning rate falls smoothly from --lr to a twentieth of it over the run: big steps first, then fine
 adjustments. Progress is saved at every scoring in <out>.last.pt; --resume continues from there.
 
+With --check compiled there is no stand-in: the packer itself, as compiled code, answers during training
+(stage 3, routing3l/compiled_check.py).
+
+With --split the model may split orders (stage 3); --orders large gives every customer 10-18 boxes.
+
 Example:
     python scripts/train_route_model.py --minutes 5 --out results/route_R20_short.pt
+    python scripts/train_route_model.py --minutes 10 --orders large --split --check compiled --batch 128 --out results/route_L20_split.pt
     python scripts/train_route_model.py --minutes 90 --eval-minutes 5 --out results/route_R20.pt --resume
 """
 from __future__ import annotations
@@ -28,6 +34,7 @@ import math
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -35,13 +42,16 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from routing3l.heuristics import METHODS, run_heuristic  # noqa: E402
+from routing3l.compiled_check import CompiledCheck, SplitCompiledCheck  # noqa: E402
+from routing3l.heuristics import METHODS, MOVE_METHODS, run_heuristic  # noqa: E402
 from routing3l.instances import GRID, generate_instance  # noqa: E402
 from routing3l.route_model import RouteNet, build_routes  # noqa: E402
-from routing3l.simulator import FitNetCheck, InstanceBatch, MLPCheck, PackerCheck  # noqa: E402
+from routing3l.simulator import (  # noqa: E402
+    FitNetCheck, InstanceBatch, MLPCheck, PackerCheck, SplitMLPCheck, SplitPackerCheck)
 
 TRAIN_SEED, DEV_SEED = 10_000_000, 2_000_000
-CHECKS = {"mlp": MLPCheck, "fitnet": FitNetCheck, "packer": PackerCheck}
+CHECKS = {"mlp": MLPCheck, "fitnet": FitNetCheck, "packer": PackerCheck, "compiled": CompiledCheck}
+SPLIT_CHECKS = {"mlp": SplitMLPCheck, "packer": SplitPackerCheck, "compiled": SplitCompiledCheck}
 
 
 @torch.no_grad()
@@ -62,7 +72,10 @@ def main() -> None:
     ap.add_argument("--eval-minutes", type=float, default=1)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--orders", choices=("normal", "large"), default="normal")
+    ap.add_argument("--split", action="store_true", help="let trucks take part of an order (not with --check fitnet)")
     ap.add_argument("--check", choices=CHECKS, default="fitnet")
+    ap.add_argument("--tau", type=float, default=0.5, help="the stand-in says 'fits' from this probability up")
     ap.add_argument("--dev", type=int, default=64, help="development instances")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--seed", type=int, default=0)
@@ -71,24 +84,30 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
 
+    checks = SPLIT_CHECKS if a.split else CHECKS
+    if a.check not in checks:
+        ap.error(f"--split works with --check {' or '.join(checks)}")
     torch.manual_seed(a.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = RouteNet().to(device)
+    model = RouteNet(split=a.split).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     if a.init:
-        model.load_state_dict(torch.load(a.init, map_location=device, weights_only=True)["state_dict"])
+        model.start_from(torch.load(a.init, map_location=device, weights_only=True)["state_dict"])
     fit = MLPCheck(device=device)
     last = a.out.with_suffix(".last.pt")
-    print(f"{device}; {sum(p.numel() for p in model.parameters()):,} parameters; {a.customers} customers; "
-          f"batch {a.batch} x {a.customers} tries; loading check {a.check}")
+    print(f"{device}; {sum(p.numel() for p in model.parameters()):,} parameters; {a.customers} customers, {a.orders} orders, "
+          f"{'splitting' if a.split else 'whole orders'}; "
+          f"batch {a.batch} x {a.customers} tries; loading check {a.check}, tau {a.tau}")
 
     with ProcessPoolExecutor(a.workers) as pool:
-        check = PackerCheck(pool) if a.check == "packer" else CHECKS[a.check](device=device)
-        dev_data = [generate_instance(a.customers, DEV_SEED + i) for i in range(a.dev)]
+        real = a.check in ("packer", "compiled")
+        check = (checks[a.check](tau=a.tau, device=device) if not real else
+                 checks["packer"](pool) if a.check == "packer" else checks["compiled"]())
+        dev_data = [generate_instance(a.customers, DEV_SEED + i, orders=a.orders) for i in range(a.dev)]
         dev = InstanceBatch(dev_data, device)
-        for m in METHODS:
+        for m in [*METHODS, *(MOVE_METHODS if a.split else ())]:
             rows = list(pool.map(run_heuristic, dev_data, [m] * a.dev, chunksize=4))
-            print(f"  development, {m:<13} {np.mean([r['total_distance'] for r in rows]):7.0f}, "
+            print(f"  development, {m:<18} {np.mean([r['total_distance'] for r in rows]):7.0f}, "
                   f"{np.mean([r['trucks'] for r in rows]):.2f} trucks")
 
         history, best, step, spent = [], float("inf"), 0, 0.0
@@ -103,23 +122,25 @@ def main() -> None:
             nonlocal best
             minutes = spent / 60
             t = time.perf_counter()
-            guess, real = evaluate(model, dev, check, fit), evaluate(model, dev, PackerCheck(pool), fit)
-            history.append({"step": step, "minutes": minutes, "stand_in": guess, "packer": real})
+            guess = evaluate(model, dev, check, fit)
+            packer = guess if real else evaluate(model, dev, checks["packer"](pool), fit)
+            history.append({"step": step, "minutes": minutes, "stand_in": guess, "packer": packer})
             mark = ""
-            if real["best"] < best:
-                best, mark = real["best"], " *"
+            if packer["best"] < best:
+                best, mark = packer["best"], " *"
                 torch.save({"config": model.config, "state_dict": model.state_dict(), "customers": a.customers,
                             "step": step, "args": {k: str(v) for k, v in vars(a).items()}}, a.out)
             torch.save({"state_dict": model.state_dict(), "optimizer": opt.state_dict(), "history": history, "best": best,
                         "step": step, "spent": spent}, last)
             a.out.with_suffix(".json").write_text(json.dumps(history, indent=1), encoding="utf-8")
-            print(f"step {step:>6} ({minutes:5.1f} min): packer: one try {real['one']:6.0f}, best of {a.customers} "
-                  f"{real['best']:6.0f}, {real['trucks']:.2f} trucks | stand-in: {guess['one']:6.0f}, {guess['best']:6.0f}, "
+            print(f"step {step:>6} ({minutes:5.1f} min): packer: one try {packer['one']:6.0f}, best of {a.customers} "
+                  f"{packer['best']:6.0f}, {packer['trucks']:.2f} trucks | stand-in: {guess['one']:6.0f}, {guess['best']:6.0f}, "
                   f"{guess['trucks']:.2f} trucks | scored in {time.perf_counter() - t:.0f}s{mark}", flush=True)
 
         def order_problems(step: int):
             first = TRAIN_SEED + step * a.batch
-            return pool.map(generate_instance, [a.customers] * a.batch, range(first, first + a.batch), chunksize=8)
+            make = partial(generate_instance, a.customers, orders=a.orders)
+            return pool.map(make, range(first, first + a.batch), chunksize=8)
 
         if step == 0:
             score()

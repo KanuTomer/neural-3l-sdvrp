@@ -1,5 +1,7 @@
 # Stage 1 report: can a fit predictor speed up the genetic algorithm?
 
+> **Correction, added in stage 3:** the packer has since been compiled, and the packer-only GA now finds the same routes in a median 4.1 s instead of 186 s (timed one problem at a time). So the predictors below are no longer a useful way to speed it up. The distances and truck counts still hold. See [stage3.md](stage3.md), section 4.
+
 **Short answer: yes, at a cost.** With a small neural network guessing where each truck fills up, the genetic algorithm (GA) ran a median 2.9× faster on 100 test instances. There was no clear change in distance, but 27 of the 100 solutions needed one extra truck, and none needed fewer. Most of the speed-up comes from the guess-then-check method: a simple 14-feature rule gives a similar one. The network's own contribution is modest, at about 1.9% shorter routes than the rule.
 
 **The GA itself is a weak reference, though.** A classical method from 1964, plus a simple clean-up step, finds routes 23% shorter than the packer-only GA in about half a second (section 7). So stage 1 shows that a fit predictor speeds up *this* GA. It does not show a good way to plan routes.

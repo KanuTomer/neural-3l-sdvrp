@@ -11,6 +11,9 @@ Same idea as Kool et al. (2019) and POMO (Kwon et al., 2020), with 3D loading ad
 Besides the vectors, each possible stop gets a few plain numbers (how far, how far from home,
 the stage 1 tiny network's P(fit)). They go through a very small network and are added to the
 score, so the model doesn't have to rediscover distance from coordinates.
+
+With split delivery (stage 3) each stop gets three more numbers, because they change while the routes
+are built: the volume still waiting there, its share of the whole order, and the truck's load so far.
 """
 from __future__ import annotations
 
@@ -21,10 +24,10 @@ import torch.nn.functional as F
 from torch import nn
 
 from routing3l.instances import GRID
-from routing3l.simulator import InstanceBatch, LoadCheck, MLPCheck, RouteSimulator, add_totals
+from routing3l.simulator import InstanceBatch, LoadCheck, MLPCheck, RouteSimulator, SplitSimulator, add_totals
 
 TOTALS = 14     # running totals, see fit_mlp.py
-PAIR_FEATS = 5
+PAIR_FEATS, SPLIT_FEATS = 5, 3
 CLIP = 10.0     # scores are squashed to +-10 so early training keeps exploring
 
 
@@ -51,9 +54,10 @@ def _unheads(x: torch.Tensor) -> torch.Tensor:
 
 
 class RouteNet(nn.Module):
-    def __init__(self, d_model: int = 128, layers: int = 3, heads: int = 8) -> None:
+    def __init__(self, d_model: int = 128, layers: int = 3, heads: int = 8, split: bool = False) -> None:
         super().__init__()
-        self.config = {"d_model": d_model, "layers": layers, "heads": heads}
+        self.config = {"d_model": d_model, "layers": layers, "heads": heads, "split": split}
+        self.split = split
         self.heads = heads
         self.depot_in = nn.Linear(2, d_model)
         self.customer_in = nn.Linear(2 + 1 + TOTALS, d_model)  # position, distance from depot, box totals
@@ -61,7 +65,16 @@ class RouteNet(nn.Module):
         self.keys = nn.Linear(d_model, 3 * d_model, bias=False)
         self.context = nn.Linear(2 * d_model + TOTALS + 2, d_model)
         self.mix = nn.Linear(d_model, d_model)
-        self.pair = nn.Sequential(nn.Linear(PAIR_FEATS, 32), nn.GELU(), nn.Linear(32, 1))
+        self.pair = nn.Sequential(nn.Linear(PAIR_FEATS + SPLIT_FEATS * split, 32), nn.GELU(), nn.Linear(32, 1))
+
+    def start_from(self, weights: dict[str, torch.Tensor]) -> None:
+        """Load another model's weights. A splitting model can start from one that can't split: its
+        three extra inputs then begin with weight 0, so at first it scores stops the same way."""
+        weights, first = dict(weights), "pair.0.weight"
+        extra = self.pair[0].in_features - weights[first].shape[1]
+        if extra:
+            weights[first] = F.pad(weights[first], (0, extra))
+        self.load_state_dict(weights)
 
     def encode(self, batch: InstanceBatch) -> "Encoded":
         xy = batch.xy / GRID
@@ -84,10 +97,15 @@ class RouteNet(nn.Module):
         score = CLIP * torch.tanh(query @ enc.pointer.transpose(1, 2) / query.shape[-1] ** 0.5)
 
         with torch.no_grad():
-            p_fit = fit.prob_of(add_totals(sim.totals[:, :, None], batch.totals[:, None]))
+            waiting = sim.left_totals if self.split else batch.totals[:, None]
+            p_fit = fit.prob_of(add_totals(sim.totals[:, :, None], waiting))
             here, home = enc.dist[b, at], enc.dist[:, 0][:, None].expand(-1, sim.K, -1)  # to each stop; stop to depot
             back = home.gather(-1, at[..., None]).expand_as(here)                        # from here to the depot
-            pair = torch.stack([here, home, back, p_fit, loaded[..., None].expand_as(here)], -1)
+            pair = [here, home, back, p_fit, loaded[..., None].expand_as(here)]
+            if self.split:
+                volume = waiting[..., 0]
+                pair += [volume, volume / batch.volume[:, None].clamp(min=1e-6), sim.totals[..., :1].expand_as(here)]
+            pair = torch.stack(pair, -1)
         score = score + self.pair(pair).squeeze(-1)
         return torch.log_softmax(score.masked_fill(~allowed, -torch.inf), -1)
 
@@ -106,11 +124,12 @@ def build_routes(model: RouteNet, batch: InstanceBatch, check: LoadCheck, fit: M
                  greedy: bool) -> tuple[RouteSimulator, torch.Tensor]:
     """Solve each instance N times, the k-th time starting with customer k.
 
+    A model made with split=True may split orders; it needs one of the Split checks.
     `check` decides what really fits; `fit` is only the tiny network behind the P(fit) input.
     greedy: always take the most likely stop; otherwise sample. Returns the finished simulator
     and the log-probability of each rollout's choices [B, N] (the forced first stop isn't counted).
     """
-    sim = RouteSimulator(batch, batch.N, check)
+    sim = (SplitSimulator if model.split else RouteSimulator)(batch, batch.N, check)
     enc = model.encode(batch)
     total = torch.zeros((batch.B, batch.N), device=batch.device)
     sim.step(torch.arange(1, batch.N + 1, device=batch.device).expand(batch.B, -1))

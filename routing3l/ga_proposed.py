@@ -18,6 +18,8 @@ is a replaceable part:
                trucks. "5 boxes fewer" (one of the adaptive splits) still means that. "5 boxes
                more" and the 8-14% overfilling it sometimes tries cannot exist, because
                nothing more fits, so those options fall back to the packer's limit.
+  SplitLimit   PackerLimit with split delivery (stage 3): a full truck may take part of the next
+               order (routing3l/split.py). The "5 boxes more" option is then the cut without splitting.
 
 The score is the model's own, so it may accept longer routes for fuller trucks. Comparisons with
 other methods use the distance and trucks from evaluate_solution, not this score.
@@ -32,7 +34,8 @@ from typing import Any, Callable, NamedTuple
 from routing3l import packer
 from routing3l.ga_baseline_c import GAConfig, PackingDecoder, order_crossover, tournament_select
 from routing3l.instances import Instance
-from routing3l.solution import evaluate_solution, route_distance
+from routing3l.solution import customer_of, evaluate_solution, route_boxes, route_distance
+from routing3l.split import SplitDecoder
 
 Route = list[int]
 
@@ -90,6 +93,13 @@ class BoxLimit:
         return (max_distance is not None and load >= max(1, int(full * 0.5))
                 and route_distance(self.inst, current + [c]) > max_distance)
 
+    def whole(self, order: Route) -> list[Route]:
+        """The cut that never splits an order."""
+        return self.cut(order, 0)
+
+    def join(self, first: Route, second: Route) -> Route:
+        return first + second
+
     def may_merge(self, route: Route, split: int) -> bool:
         return self.boxes(route) <= max(1, int(round(split * (1 + OVERFLOW_RATIO))))
 
@@ -145,6 +155,32 @@ class PackerLimit(BoxLimit):
 
     def fill_base(self, split: int) -> int:
         return split
+
+
+class SplitLimit(PackerLimit):
+    """Like PackerLimit, but a truck may carry part of an order, so routes hold stops (solution.py)."""
+
+    def boxes(self, route: Route) -> int:
+        return sum(len(self.decoder.boxes(s)) for s in route)
+
+    def cut(self, order: Route, offset: int, stretch: float = 0.0, max_distance: float | None = None) -> list[Route]:
+        if offset > 0 and max_distance is None:
+            return self.whole(order)
+        return super().cut(order, offset, stretch, max_distance)
+
+    def whole(self, order: Route) -> list[Route]:
+        return self.decoder.decode_whole(order)
+
+    def join(self, first: Route, second: Route) -> Route:
+        """If both carry boxes of the same customer, deliver them in one stop."""
+        route, at = list(first), {customer_of(s): i for i, s in enumerate(first)}
+        for stop in second:
+            c = customer_of(stop)
+            if c in at:
+                route[at[c]] = self.decoder.stop(c, self.decoder.boxes(route[at[c]]) + self.decoder.boxes(stop))
+            else:
+                route.append(stop)
+        return route
 
 
 @dataclass(frozen=True)
@@ -276,7 +312,7 @@ class ProposedGA:
             for other in (tiny - 1, tiny + 1):
                 if not 0 <= other < len(routes):
                     continue
-                joined = routes[other] + routes[tiny]
+                joined = self.limit.join(routes[other], routes[tiny])
                 if not self.limit.may_merge(joined, split):
                     continue
                 option = [joined if i == other else r for i, r in enumerate(routes) if i != tiny]
@@ -312,9 +348,9 @@ class ProposedGA:
                     option = [r[:] for r in routes]
                     option[giver].remove(c)
                     if giver > taker:
-                        option[taker].append(c)
+                        option[taker] = self.limit.join(option[taker], [c])
                     else:
-                        option[taker].insert(0, c)
+                        option[taker] = self.limit.join([c], option[taker])
                     option = [r for r in option if r]
                     gone = merged + len(routes) - len(option)
                     new_score, new = self.evaluate(option, split, gone)
@@ -386,7 +422,7 @@ class ProposedGA:
 
     def _balance(self, order: Route) -> Route:
         """Move a customer from a fuller neighbouring truck into the one with the fewest customers."""
-        routes = self.limit.cut(order, 0)
+        routes = self.limit.whole(order)
         if len(routes) < 2:
             return order
 
@@ -443,22 +479,28 @@ class ProposedGA:
                 "runtime_seconds": time.perf_counter() - start}
 
 
-def run_proposed(instance_data: dict[str, Any], config: GAConfig = GAConfig()) -> dict[str, Any]:
-    """Run the adapted model on one instance; the result is checked by evaluate_solution, as for run_ga."""
+def run_proposed(instance_data: dict[str, Any], config: GAConfig = GAConfig(),
+                 make_decoder: Callable[[Instance], PackingDecoder] = PackingDecoder) -> dict[str, Any]:
+    """Run the adapted model on one instance; the result is checked by evaluate_solution, as for run_ga.
+
+    With make_decoder=SplitDecoder (routing3l/split.py) it may split orders."""
     inst = Instance(instance_data)
-    decoder = PackingDecoder(inst)
+    decoder = make_decoder(inst)
+    split = isinstance(decoder, SplitDecoder)
     truck = inst.container["L"] * inst.container["W"] * inst.container["H"]
-    volume = {c: sum(b["length"] * b["width"] * b["height"] for b in inst.boxes[c]) for c in inst.customer_ids}
+
+    def volume(stop: int) -> float:
+        return sum(b["length"] * b["width"] * b["height"] for b in route_boxes(inst, [stop]))
 
     def load(route: Route) -> Loaded:
-        n = sum(len(inst.boxes[c]) for c in route)
+        n = len(route_boxes(inst, route))
         # Routes that don't fit are only ever rejected, so how much of them fits doesn't matter.
-        return Loaded(True, n, n, sum(volume[c] for c in route) / truck) if decoder.fits(route) else Loaded(False, n, 0, 0.0)
+        return Loaded(True, n, n, sum(map(volume, route)) / truck) if decoder.fits(route) else Loaded(False, n, 0, 0.0)
 
     calls, seconds = packer.STATS.calls, packer.STATS.seconds
-    result = ProposedGA(inst, PackerLimit(inst, decoder), load, config).run()
+    result = ProposedGA(inst, (SplitLimit if split else PackerLimit)(inst, decoder), load, config).run()
     calls, seconds = packer.STATS.calls - calls, packer.STATS.seconds - seconds
-    checked = evaluate_solution(inst, result["routes"])
+    checked = evaluate_solution(inst, result["routes"], allow_split=split)
     return {
         "method": "proposed_packer_limit",
         "instance": instance_data.get("name"),
