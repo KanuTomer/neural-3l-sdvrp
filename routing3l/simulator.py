@@ -8,17 +8,22 @@ One step, for each rollout:
   * action c: serve customer c. If c's boxes don't fit in the truck, it goes home first and c
     starts a new truck. This is the rule of baseline C's decoder, so with the packer as the
     loading check, an order gives exactly the same trucks here as there.
-Whole deliveries only: a customer can be chosen once, with all its boxes.
+RouteSimulator makes whole deliveries only: a customer can be chosen once, with all its boxes.
+
+SplitSimulator (stage 3) also allows split delivery. If c's boxes don't all fit, the truck takes
+the ones that do, by the rule of split.py (from the largest down, keep each one that fits), and c
+stays on the list with the rest, for another truck. To avoid a split, choose 0 first and then c.
 
 Whether the boxes fit is answered by a swappable loading check:
   MLPCheck     tiny network on running totals; fastest
   FitNetCheck  attention network on the truck's boxes; more accurate, slower
   PackerCheck  the real packer, on the CPU; used for every result that is reported
 The two networks are guesses: a truck they accept may be one the packer rejects. They are for
-training only.
+training only. SplitMLPCheck and SplitPackerCheck are the two checks for SplitSimulator.
 """
 from __future__ import annotations
 
+import math
 from concurrent.futures import Executor
 from functools import partial
 from pathlib import Path
@@ -26,13 +31,15 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from routing3l.fit_mlp import running_features
 from routing3l.fit_model import FitNet
 from routing3l.instances import BOXES_PER_CUSTOMER, Instance
 from routing3l.packer import pack_best_of_4
 from routing3l.predict_decoder import VOL_CAP, MLPPredictor
-from routing3l.solution import route_boxes
+from routing3l.solution import Stop, route_boxes
+from routing3l.split import SplitDecoder
 
 MAX_TRUCK_BOXES = 96  # longest truck in the fit predictors' training data
 
@@ -54,7 +61,8 @@ class InstanceBatch:
         self.device = torch.device(device)
         self.B, self.N = len(instances), len(self.instances[0].customer_ids)
         xy = np.zeros((self.B, self.N + 1, 2), dtype=np.float32)
-        boxes = np.zeros((self.B, self.N + 1, BOXES_PER_CUSTOMER[1], 3), dtype=np.int16)
+        slots = max([BOXES_PER_CUSTOMER[1]] + [len(own) for inst in self.instances for own in inst.boxes.values()])
+        boxes = np.zeros((self.B, self.N + 1, slots, 3), dtype=np.int16)
         for b, inst in enumerate(self.instances):
             if inst.customer_ids != list(range(1, self.N + 1)):
                 raise ValueError("every instance in a batch needs customers numbered 1..N, with the same N")
@@ -68,6 +76,20 @@ class InstanceBatch:
         self.nbox = (self.boxes[..., 0] > 0).sum(-1)
         self.totals = torch.as_tensor(totals, device=self.device)
         self.volume = self.totals[..., 0]  # fraction of the truck
+
+
+    def add_split_data(self) -> None:
+        """Each box's own totals, from the largest box down (the order in which a truck tries them)."""
+        B, N, S, _ = self.boxes.shape
+        self.box_ids = [[[]] + [[b["box_id"] for b in inst.boxes[c]] for c in inst.customer_ids] for inst in self.instances]
+        volume = np.zeros((B, N, S))
+        for b, inst in enumerate(self.instances):
+            for c in inst.customer_ids:
+                volume[b, c, : len(inst.boxes[c])] = [x["length"] * x["width"] * x["height"] for x in inst.boxes[c]]
+        self.slot = np.argsort(-volume, axis=-1, kind="stable")  # [B, N+1, S]: which box is the j-th largest
+        dims = np.take_along_axis(self.boxes.cpu().numpy(), self.slot[..., None], axis=2)
+        self.box_totals = torch.as_tensor(running_features(dims[..., None, :])[..., 0, :], device=self.device)
+        self.has_box = torch.as_tensor(dims[..., 0] > 0, device=self.device)
 
 
 class RouteSimulator:
@@ -103,17 +125,13 @@ class RouteSimulator:
 
     def step(self, action: torch.Tensor) -> None:
         """action [B, K]: a customer (1..N), or 0 to go home. Must be allowed()."""
-        depot = torch.zeros_like(action)
         going = action > 0
         loaded = self.load_count > 0
         ask = going & loaded  # one customer always fits an empty truck
         fits = self.check.fits(action, ask)
         goes_home = loaded & ~(going & fits)
         starts = going & (goes_home | ~loaded)
-
-        self.distance += torch.where(goes_home, self._leg(self.position, depot), 0.0)
-        leg = self._leg(torch.where(starts, depot, self.position), action)
-        self.distance += torch.where(going, leg, 0.0)
+        self._drive(action, going, goes_home, starts)
 
         self.check.load(action, goes_home)
         keep = ~goes_home
@@ -124,9 +142,18 @@ class RouteSimulator:
         self.served[self._b, self._k, action] = True
         self._log.append((action, self.trucks.clone()))
 
-        # The last truck drives home as soon as everyone is served.
+        self._last_trip(action, going)
+
+    def _drive(self, action: torch.Tensor, going: torch.Tensor, goes_home: torch.Tensor, starts: torch.Tensor) -> None:
+        depot = torch.zeros_like(action)
+        self.distance += torch.where(goes_home, self._leg(self.position, depot), 0.0)
+        leg = self._leg(torch.where(starts, depot, self.position), action)
+        self.distance += torch.where(going, leg, 0.0)
+
+    def _last_trip(self, action: torch.Tensor, going: torch.Tensor) -> None:
+        """The last truck drives home as soon as everyone is served."""
         last = going & self.finished
-        self.distance += torch.where(last, self._leg(action, depot), 0.0)
+        self.distance += torch.where(last, self._leg(action, torch.zeros_like(action)), 0.0)
         self.load_count = torch.where(last, 0, self.load_count)
 
     def routes(self) -> list[list[list[list[int]]]]:
@@ -144,6 +171,77 @@ class RouteSimulator:
                 row.append(solution)
             out.append(row)
         return out
+
+
+class SplitSimulator(RouteSimulator):
+    """Trucks may take part of an order. left[b, k, c, j]: is customer c's j-th largest box still waiting?"""
+
+    def __init__(self, batch: InstanceBatch, rollouts: int, check: "SplitMLPCheck | SplitPackerCheck") -> None:
+        batch.add_split_data()
+        super().__init__(batch, rollouts, check)
+        shape = (batch.B, rollouts)
+        self.left = batch.has_box[:, None].expand(*shape, -1, -1).clone()
+        self.left_totals = batch.totals[:, None].expand(*shape, -1, -1).clone()  # running totals of the waiting boxes
+        self.visited = torch.zeros((*shape, batch.N + 1), dtype=torch.bool, device=batch.device)  # by the current truck
+        self._taken: list[torch.Tensor] = []
+
+    def allowed(self) -> torch.Tensor:
+        """As for whole orders, but a truck can't visit the same customer twice (it took all that fits)."""
+        ok = ~(self.served | self.visited)
+        ok[..., 0] = (self.load_count > 0) | self.finished
+        return ok
+
+    def step(self, action: torch.Tensor) -> None:
+        b, k, going, loaded = self._b, self._k, action > 0, self.load_count > 0
+        waiting = self.left[b, k, action]
+        part = self.check.part(action, waiting, going & loaded)  # what the truck can still take
+        goes_home = loaded & ~(going & part.any(-1))
+        starts = going & (goes_home | ~loaded)
+        taken = torch.where((going & loaded & ~goes_home)[..., None], part, waiting)  # an empty truck takes everything
+        self._drive(action, going, goes_home, starts)
+
+        self.check.load(action, taken, goes_home)
+        keep = ~goes_home
+        own = self.batch.box_totals[b, action]
+        self.load_count = self.load_count * keep + going
+        self.totals = add_totals(self.totals * keep[..., None], sum_totals(own, taken))
+        self.left[b, k, action] = waiting & ~taken
+        self.left_totals[b, k, action] = sum_totals(own, waiting & ~taken)
+        self.visited &= keep[..., None]
+        self.visited[b, k, action] = True
+        self.served = ~self.left.any(-1)
+        self.trucks += starts
+        self.position = action
+        self._log.append((action, self.trucks.clone()))
+        self._taken.append(taken)
+        self._last_trip(action, going)
+
+    def routes(self) -> list[list[list[list[Stop]]]]:
+        """As for whole orders, with (customer, box ids) where a truck brings only part of the order."""
+        whole = super().routes()
+        taken = torch.stack(self._taken, 2).cpu().numpy()  # [B, K, steps, S]
+        actions = torch.stack([a for a, _ in self._log], -1).cpu().numpy()
+        for b, row in enumerate(whole):
+            for k, solution in enumerate(row):
+                stops = iter([stop_of(self.batch, b, int(c), taken[b, k, t]) for t, c in enumerate(actions[b, k]) if c])
+                row[k] = [[next(stops) for _ in route] for route in solution]
+        return whole
+
+
+def sum_totals(boxes: torch.Tensor, chosen: torch.Tensor) -> torch.Tensor:
+    """Running totals [..., 14] of the chosen boxes; boxes [..., S, 14] are each box's own totals."""
+    x = boxes * chosen[..., None]
+    out, top = x.sum(-2), MLPPredictor.MAXS
+    out[..., top] = x[..., top].amax(-2)
+    out[..., 1] = out[..., 0] ** 2
+    return out
+
+
+def stop_of(batch: InstanceBatch, b: int, c: int, chosen: np.ndarray) -> Stop:
+    """The stop (solution.py) where customer c gets its chosen boxes, given from the largest down."""
+    ids = batch.box_ids[b][c]
+    slots = sorted(batch.slot[b, c, chosen].tolist())
+    return c if len(slots) == len(ids) else (c, tuple(ids[j] for j in slots))
 
 
 class LoadCheck:
@@ -278,3 +376,97 @@ class PackerCheck(LoadCheck):
         for b, (row, home) in enumerate(zip(customer.tolist(), goes_home.tolist())):
             for k, c in enumerate(row):
                 self.trucks[b][k] = (() if home[k] else self.trucks[b][k]) + ((c,) if c else ())
+
+
+class SplitMLPCheck(MLPCheck):
+    """The tiny network, choosing boxes one by one from the largest down."""
+
+    def __init__(self, path: str | Path = "results/fit_mlp.npz", tau: float = 0.5, device: str = "cpu") -> None:
+        super().__init__(path, tau, device)
+        # The input scaling is folded into the first layer, and the volume^2 column kept apart.
+        w, b = self.layers[0]
+        first = (w / self.std[:, None]).T.contiguous()
+        self.squared, self.offset = first[:, 1].clone(), b - first @ self.mean
+        self.first = first.clone()
+        self.first[:, 1] = 0.0
+        self.rest = [(w.T.contiguous(), b) for w, b in self.layers[1:]]
+        self.limit = math.log(tau / (1 - tau))
+        self.is_max = torch.zeros(len(self.mean), dtype=torch.bool, device=device)
+        self.is_max[MLPPredictor.MAXS] = True
+
+    @torch.no_grad()
+    def part(self, customer: torch.Tensor, waiting: torch.Tensor, ask: torch.Tensor) -> torch.Tensor:
+        """[B, K, S] bool: the waiting boxes that can join the truck; all of them if they all fit."""
+        own = self.batch.box_totals[self._b, customer]
+        whole = self.prob_of(add_totals(self.totals, sum_totals(own, waiting))) >= self.tau
+        load, part = self.totals, []
+        for box, waits in zip(own.unbind(-2), waiting.unbind(-1)):
+            more = torch.where(self.is_max, torch.maximum(load, box), load + box)
+            fits = waits & self._says_fits(more)
+            load = torch.where(fits[..., None], more, load)
+            part.append(fits)
+        return torch.where(whole[..., None], waiting, torch.stack(part, -1))
+
+    def _says_fits(self, totals: torch.Tensor) -> torch.Tensor:
+        """prob_of(totals) >= tau in fewer GPU calls. It ignores column 1 and squares the volume itself."""
+        volume = totals[..., :1]
+        h = F.linear(totals, self.first, self.offset) + volume * volume * self.squared
+        for w, b in self.rest:
+            h = F.linear(torch.relu(h), w, b)
+        return (h[..., 0] >= self.limit) & (volume[..., 0] <= VOL_CAP)
+
+    def load(self, customer: torch.Tensor, taken: torch.Tensor, goes_home: torch.Tensor) -> None:
+        own = self.batch.box_totals[self._b, customer]
+        self.totals = add_totals(self.totals * ~goes_home[..., None], sum_totals(own, taken))
+
+
+def _parts(inst: Instance, asked: list[tuple[tuple[Stop, ...], Stop]], decoder: SplitDecoder | None = None) -> list[set[str]]:
+    """For each (route, stop): the boxes of the stop that the truck takes, decided by the packer."""
+    decoder, answers = decoder or SplitDecoder(inst), []
+    for route, stop in asked:
+        own = set(decoder.boxes(stop))
+        part = own if decoder.fits([*route, stop]) else set(decoder.part(list(route), stop))
+        # The rest must fit an empty truck by itself, or the truck takes nothing (as in SplitDecoder).
+        rest = own - part
+        cid = stop if isinstance(stop, int) else stop[0]
+        answers.append(part if not rest or decoder.fits([decoder.stop(cid, rest)]) else set())
+    return answers
+
+
+class SplitPackerCheck:
+    """The real packer. Answers are cached per route and stop; a process pool shares out the problems."""
+
+    def __init__(self, pool: Executor | None = None) -> None:
+        self.pool = pool
+
+    def start(self, batch: InstanceBatch, rollouts: int) -> None:
+        self.batch = batch
+        self.trucks: list[list[tuple[Stop, ...]]] = [[()] * rollouts for _ in range(batch.B)]
+        self.cache: list[dict[tuple, set[str]]] = [{} for _ in range(batch.B)]
+        self.decoders = [None if self.pool else SplitDecoder(inst) for inst in batch.instances]
+
+    def part(self, customer: torch.Tensor, waiting: torch.Tensor, ask: torch.Tensor) -> torch.Tensor:
+        chosen, left = customer.tolist(), waiting.cpu().numpy()
+        asked = [(b, k, (self.trucks[b][k], stop_of(self.batch, b, chosen[b][k], left[b, k])))
+                 for b, k in ask.nonzero().tolist()]
+        new: dict[int, dict[tuple, None]] = {}
+        for b, _, question in asked:
+            if question not in self.cache[b]:
+                new.setdefault(b, {})[question] = None
+        run = self.pool.map if self.pool else map
+        for b, answers in zip(new, run(_parts, [self.batch.instances[b] for b in new], [list(q) for q in new.values()],
+                                       [self.decoders[b] for b in new])):
+            self.cache[b].update(zip(new[b], answers))
+        out = np.zeros_like(left)
+        for b, k, question in asked:
+            part, c = self.cache[b][question], chosen[b][k]
+            ids = self.batch.box_ids[b][c]
+            out[b, k, : len(ids)] = [ids[j] in part for j in self.batch.slot[b, c, : len(ids)]]
+        return torch.as_tensor(out, device=ask.device)
+
+    def load(self, customer: torch.Tensor, taken: torch.Tensor, goes_home: torch.Tensor) -> None:
+        taken_np = taken.cpu().numpy()
+        for b, (row, home) in enumerate(zip(customer.tolist(), goes_home.tolist())):
+            for k, c in enumerate(row):
+                stop = (stop_of(self.batch, b, c, taken_np[b, k]),) if c else ()
+                self.trucks[b][k] = (() if home[k] else self.trucks[b][k]) + stop

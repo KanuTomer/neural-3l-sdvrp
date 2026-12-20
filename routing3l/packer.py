@@ -179,6 +179,45 @@ def pack_best_of_4(container: dict[str, float], boxes: list[dict[str, Any]]) -> 
     return best
 
 
+def fits_best_of_4(container: dict[str, float], boxes: list[dict[str, Any]]) -> bool:
+    """The same answer as pack_best_of_4(...)["feasible"], several times faster.
+
+    It makes the same placements, but keeps only the sizes of the free spaces (not their positions),
+    and gives up on an ordering at the first box that has no space. tests/test_split.py compares the
+    two. Final solutions are still confirmed by pack_best_of_4."""
+    start = time.perf_counter()
+    fits = any(_all_placed(container, ordered) for _, ordered in _orderings(boxes))
+    STATS.calls += 1
+    STATS.seconds += time.perf_counter() - start
+    return fits
+
+
+def _all_placed(container: dict[str, float], boxes: list[dict[str, Any]]) -> bool:
+    spaces = [(float(container["L"]), float(container["W"]), float(container["H"]))]
+    for box in boxes:
+        a, b, c = float(box["length"]), float(box["width"]), float(box["height"])
+        longest = max(a, b, c) - EPSILON
+        for index, (sl, sw, sh) in enumerate(spaces):
+            if longest > sl and longest > sw and longest > sh:
+                continue
+            least, chosen = None, None
+            for l, w, h in ((a, b, c), (a, c, b), (b, a, c), (b, c, a), (c, a, b), (c, b, a)):
+                if l <= sl + EPSILON and w <= sw + EPSILON and h <= sh + EPSILON:
+                    leftover = max(sl - l, 0) * max(sw - w, 0) * max(sh - h, 0)
+                    if least is None or leftover < least:
+                        least, chosen = leftover, (l, w, h)
+            if chosen is None:
+                continue
+            l, w, h = chosen
+            spaces[index:index + 1] = []
+            spaces[:0] = [s for s in ((sl - l, sw, sh), (l, sw - w, sh), (l, w, sh - h))
+                          if s[0] > EPSILON and s[1] > EPSILON and s[2] > EPSILON]
+            break
+        else:
+            return False
+    return True
+
+
 def check_packing(container: dict[str, float], result: dict[str, Any]) -> None:
     """Raise ValueError if a packing has overlaps or boxes outside the truck."""
     errors = validate_placements(result["placements"], container)

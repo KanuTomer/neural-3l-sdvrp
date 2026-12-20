@@ -7,6 +7,11 @@ Box sizes use the dissertation's ranges (VRP/box_generator.py: length 50-800, wi
 height 20-300 mm), multiplied by ``BOX_SCALE``. At 2.3x a 4.0 x 1.8 x 1.8 m truck holds about
 14 customers before the packer refuses (measured during the audit), so 20-50 customers need
 about 2-4 trucks.
+
+Two kinds of order, with the same box sizes:
+  normal  1-4 boxes per customer, about 4-5% of a truck (stages 1 and 2)
+  large   10-18 boxes per customer, about a quarter of a truck (stage 3). Splitting an order
+          between trucks hardly matters when orders are small; these are big enough for it to.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import random
 from pathlib import Path
 from typing import Any
 
-from routing3l.packer import pack_best_of_4
+from routing3l.packer import fits_best_of_4
 
 GENERATOR_VERSION = "0.1.0"
 CONTAINER = {"L": 4000.0, "W": 1800.0, "H": 1800.0}
@@ -25,6 +30,7 @@ LENGTH_RANGE = (50.0, 800.0)
 WIDTH_RANGE = (50.0, 500.0)
 HEIGHT_RANGE = (20.0, 300.0)
 BOXES_PER_CUSTOMER = (1, 4)
+ORDERS = {"normal": ("R", BOXES_PER_CUSTOMER), "large": ("L", (10, 18))}  # name prefix, boxes per customer
 GRID = 1000  # customer coordinates are integers in [0, GRID]
 
 
@@ -37,8 +43,9 @@ def _random_box(rng: random.Random, box_id: str, scale: float) -> dict[str, Any]
     }
 
 
-def generate_instance(num_customers: int, seed: int, box_scale: float = BOX_SCALE) -> dict[str, Any]:
-    """Build one instance. The same (num_customers, seed, box_scale) always gives the same result."""
+def generate_instance(num_customers: int, seed: int, box_scale: float = BOX_SCALE, orders: str = "normal") -> dict[str, Any]:
+    """Build one instance. The same arguments always give the same result."""
+    prefix, boxes_per_customer = ORDERS[orders]
     rng = random.Random(seed)
     depot = {"customer_id": 0, "x": rng.randint(0, GRID), "y": rng.randint(0, GRID), "is_depot": True,
              "assigned_boxes": []}
@@ -47,18 +54,18 @@ def generate_instance(num_customers: int, seed: int, box_scale: float = BOX_SCAL
     resampled = 0
     for cid in range(1, num_customers + 1):
         x, y = rng.randint(0, GRID), rng.randint(0, GRID)
-        count = rng.randint(*BOXES_PER_CUSTOMER)
+        count = rng.randint(*boxes_per_customer)
         while True:
             own = [_random_box(rng, f"c{cid}_b{k}", box_scale) for k in range(count)]
             # Every customer must fit in an empty truck on its own, otherwise no solution exists.
-            if pack_best_of_4(CONTAINER, own)["feasible"]:
+            if fits_best_of_4(CONTAINER, own):
                 break
             resampled += 1
         boxes.extend(own)
         customers.append({"customer_id": cid, "x": x, "y": y, "is_depot": False,
                           "assigned_boxes": [b["box_id"] for b in own]})
     return {
-        "name": f"R{num_customers}_s{seed}",
+        "name": f"{prefix}{num_customers}_s{seed}",
         "num_customers": num_customers,
         "seed": seed,
         "box_scale": box_scale,

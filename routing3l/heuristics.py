@@ -9,6 +9,11 @@ None of them learn or use randomness. Every route they build is confirmed by the
             pairs from the largest saving down and join the trips whenever the boxes still fit.
   two_opt   Improve finished routes: reverse any section of a route that makes it shorter, and
             repeat until nothing helps. Customers never change truck.
+
+With split delivery (stage 3, routing3l/split.py) there are two more steps after 2-opt:
+  move      Move a whole order to another truck whenever that shortens the routes.
+  split     The same, but the order may also be divided over 2 or 3 trucks.
+Comparing the two shows what splitting itself adds.
 """
 from __future__ import annotations
 
@@ -17,10 +22,12 @@ from math import hypot
 from typing import Any, Callable
 
 from routing3l import packer
+from routing3l.compiled_packer import fits_best_of_4
 from routing3l.instances import Instance
-from routing3l.solution import evaluate_solution, route_boxes, route_distance
+from routing3l.solution import Stop, evaluate_solution, route_boxes, route_distance
+from routing3l.split import MAX_PARTS, SplitDecoder, split_move
 
-Route = list[int]
+Route = list[Stop]
 
 
 def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -28,7 +35,7 @@ def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
 
 
 def fits(inst: Instance, route: Route) -> bool:
-    return packer.pack_best_of_4(inst.container, route_boxes(inst, route))["feasible"]
+    return fits_best_of_4(inst.container, route_boxes(inst, route))
 
 
 def nearest(inst: Instance) -> list[Route]:
@@ -90,15 +97,23 @@ METHODS: dict[str, Callable[[Instance], list[Route]]] = {
 }
 
 
+def _with_moves(start: str, max_parts: int) -> Callable[[Instance], list[Route]]:
+    return lambda inst: two_opt(inst, split_move(SplitDecoder(inst), METHODS[start](inst), max_parts))
+
+
+MOVE_METHODS = {f"{start}+{name}": _with_moves(start, parts)
+                for start in ("nearest+2opt", "savings+2opt") for name, parts in (("move", 1), ("split", MAX_PARTS))}
+
+
 def run_heuristic(instance_data: dict[str, Any], method: str) -> dict[str, Any]:
     """Run one method; the result is checked by evaluate_solution and has the same fields as run_ga."""
     inst = Instance(instance_data)
     calls, seconds = packer.STATS.calls, packer.STATS.seconds
     start = time.perf_counter()
-    routes = METHODS[method](inst)
+    routes = (METHODS | MOVE_METHODS)[method](inst)
     runtime = time.perf_counter() - start
     calls, seconds = packer.STATS.calls - calls, packer.STATS.seconds - seconds
-    checked = evaluate_solution(inst, routes)
+    checked = evaluate_solution(inst, routes, allow_split=method.endswith("+split"))
     return {
         "method": method,
         "instance": instance_data.get("name"),
