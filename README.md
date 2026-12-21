@@ -16,7 +16,9 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
 4. **Demo.** A web app and an API: pick or upload a problem, let the network, savings and the proposed model solve it, compare their routes, and look inside every loaded truck in 3D.
 
 ## Demo
-With [Docker](https://www.docker.com/):
+Try it online: **[adeadkid-3l-sdvrp-demo.hf.space](https://adeadkid-3l-sdvrp-demo.hf.space)** (a free Hugging Face Space; after a quiet spell it sleeps, and the first visit takes about a minute to wake it). The API is at [/api/docs](https://adeadkid-3l-sdvrp-demo.hf.space/api/docs) there too.
+
+To run it yourself with [Docker](https://www.docker.com/):
 
 ```
 docker build -t neural-3l-sdvrp .
@@ -135,6 +137,7 @@ The dataset for training the fit predictors is not included; `scripts/build_fit_
 | Folder | Contents |
 |---|---|
 | `app/` | The demo app and the API (`Dockerfile` builds both) |
+| `deploy/huggingface/` | The Hugging Face Space: it downloads this release from GitHub and runs the app |
 | `routing3l/` | Packer (original and compiled), problem generator, splitting, GAs, classical methods, fit predictors, GPU simulator, route model |
 | `scripts/` | Training, scoring and analysis |
 | `data/` | Three fixed test sets of 100 problems each |
