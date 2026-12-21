@@ -13,6 +13,25 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
 1. **Fit predictors.** Packing is the slow part of the GA. A small network guesses where each truck fills up, and the packer confirms every truck. (A compiled packer has since made this step unnecessary.)
 2. **Neural route builder.** An attention model picks the next customer one at a time. It learns by reinforcement learning, with no example solutions. It solves each problem once from every starting customer and keeps the shortest result.
 3. **Methods to compare with.** The dissertation's baseline GA (baseline C) and its improved proposed model, nearest customer, and Clarke-Wright savings with 2-opt.
+4. **Demo.** A web app and an API: pick or upload a problem, let the network, savings and the proposed model solve it, compare their routes, and look inside every loaded truck in 3D.
+
+## Demo
+With [Docker](https://www.docker.com/):
+
+```
+docker build -t neural-3l-sdvrp .
+docker run --rm -p 7860:7860 neural-3l-sdvrp
+```
+
+Or, after the setup below, `python -m app.api`. Then open http://localhost:7860 for the app, or http://localhost:7860/api/docs for the API:
+
+| | |
+|---|---|
+| `GET /api/problems/{kind}/{number}` | A sample problem: `L20` (20 customers, large orders), `R20` or `R50` (20 or 50 customers, normal orders) |
+| `POST /api/solve` | Solve a problem: `{"problem": ..., "method": "network", "split": true}`. The answer has every route and where each box sits in its truck |
+| `GET /api/methods`, `GET /api/health` | The methods, and whether the server is up |
+
+The demo needs no GPU. Baseline C is left out of it. [reports/stage4.md](reports/stage4.md) describes how it was built and checked.
 
 ## Results
 **Split delivery**, on 100 new test problems with 20 customers and large orders (10–18 boxes each). Every method gets the same clean-up at the end:
@@ -30,7 +49,7 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
 
 [reports/stage3.md](reports/stage3.md) has the full story.
 
-Every truck in these results was confirmed by the real packer. Times are medians from one laptop (RTX 4050 GPU). Only the route builder uses the GPU.
+Every truck in these results was confirmed by the real packer. Times are medians from one laptop (RTX 4050 GPU). Only the route builder uses the GPU, and it doesn't need one: on the processor alone it gives the same routes, in 0.18 s with splitting.
 
 **Fit predictor inside the GA**, on 100 test problems with 50 customers:
 
@@ -115,6 +134,7 @@ The dataset for training the fit predictors is not included; `scripts/build_fit_
 ## Layout
 | Folder | Contents |
 |---|---|
+| `app/` | The demo app and the API (`Dockerfile` builds both) |
 | `routing3l/` | Packer (original and compiled), problem generator, splitting, GAs, classical methods, fit predictors, GPU simulator, route model |
 | `scripts/` | Training, scoring and analysis |
 | `data/` | Three fixed test sets of 100 problems each |
@@ -123,9 +143,6 @@ The dataset for training the fit predictors is not included; `scripts/build_fit_
 | `tests/` | Automated tests |
 
 Training, development and test problems use separate random seeds, so no model is tested on a problem it trained on.
-
-## Next
-- A demo app
 
 ## Licence
 [MIT](LICENSE)
