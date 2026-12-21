@@ -117,7 +117,7 @@ Each comparison is made problem by problem, then averaged.
 The proposed model still uses the fewest trucks. The clean-up isn't what wins this: without it, the network is 3.1% and 3.8% shorter.
 
 ### 2. Does it beat savings with splitting? Yes, but it is slower.
-It is 5.0% ± 0.7 shorter, on 94 of 100 problems, with 0.31 ± 0.12 fewer trucks. Savings takes 0.02 s and the network 0.20 s, and the network also needs a GPU and training.
+It is 5.0% ± 0.7 shorter, on 94 of 100 problems, with 0.31 ± 0.12 fewer trucks. Savings takes 0.02 s and the network 0.20 s, and the network also needs training. It does not need a GPU to solve a problem: on the processor alone it gives the same 100 answers, in 0.18 s each (corrected in stage 4; this report first said it needs a GPU).
 
 ### 3. How much does splitting help each method?
 
@@ -155,7 +155,7 @@ Every method gains 5% or more and saves about one truck. **The network's 9.2% ov
 - **The large orders were picked to make splitting matter.** The gains say what splitting can do there, not what it does on average.
 - **Extra visits are free in the score.** The network splits more than the others: 6.4 of 20 customers get more than one delivery, against 3 to 4 for the GAs and savings. A customer who dislikes that, or unloading time at each stop, would reduce its lead.
 - **Equal time was not tested.** Savings finishes 8 times sooner than the network. A method that used that time to keep improving savings' routes might close some of the gap.
-- **Times:** one problem at a time, with one processor core for the loading checks. The network also uses the GPU. GA times come from 10 problems per set, the others from all 100.
+- **Times:** one problem at a time, with one processor core for the loading checks. In this test the network also used the GPU. GA times come from 10 problems per set, the others from all 100.
 - **Training time is extra:** 1 hour, on top of the 90 minutes for the stage 2 network it started from.
 - **One training run per network and one GA seed.** The margins cover differences between problems, not between seeds.
 - **Large orders with 50 customers were not tested.** No network was trained for them.

@@ -1,0 +1,16 @@
+# Only what the app, the API and the tests need goes into the image.
+*
+!LICENSE
+!requirements.txt
+!app/
+!routing3l/
+!tests/
+!results/route_R20.pt
+!results/route_R50.pt
+!results/route_L20_split_1h.pt
+!results/route_L20_whole_1h.pt
+!results/fit_mlp.npz
+!results/test_split.jsonl
+!results/fit_model_small.pt
+!results/fit_baselines.json
+**/__pycache__

@@ -82,6 +82,7 @@ def evaluate_solution(inst: Instance, routes: list[list[Stop]], allow_split: boo
             "distance": route_distance(inst, parts),
             "feasible": packing["feasible"],
             "fill": packing["packed_volume"] / truck_volume,
+            "placements": packing["placements"],  # where the packer put each box
         })
     return {
         "total_distance": sum(d["distance"] for d in details),
