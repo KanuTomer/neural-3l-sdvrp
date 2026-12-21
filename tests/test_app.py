@@ -2,7 +2,6 @@
 
 import json
 import re
-import xml.etree.ElementTree as ET
 from html import unescape
 
 import pytest
@@ -10,7 +9,7 @@ import pytest
 gr = pytest.importorskip("gradio")
 
 from app import ui  # noqa: E402
-from app.pictures import maps, result_table  # noqa: E402
+from app.pictures import WAITING, result_table  # noqa: E402
 from app.viewer import viewer  # noqa: E402
 from routing3l.instances import generate_instance  # noqa: E402
 from routing3l.solve import METHODS, check_problem, sample_problem, solve  # noqa: E402
@@ -23,26 +22,32 @@ def last(*args):
 def test_a_run_shows_every_method_and_then_the_trucks():
     steps = list(ui.run("L20", 3, None, ["proposed", "network", "savings"], True, 10))
     assert len(steps) == 4  # one before each method, and the final one
-    assert "solving…" in steps[0][0] and steps[0][0].count(">waiting<") == 2
+    assert "solving…" in steps[0][0] and steps[0][0].count(">waiting<") == 2 and steps[0][2] == WAITING
     assert "shortest so far" in steps[2][0] and 'class="best"' not in steps[2][0]
-    table, pictures, which, view, (problem, answers) = steps[-1]
+    table, which, view, (problem, answers) = steps[-1]
     assert list(answers) == ["network", "savings", "proposed"]
     assert table.count('class="best"') == 1 and "Test average" in table and "problem.json" in table
-    assert pictures.count('role="img"') == 3
     assert answers[which.value]["total_distance"] == min(a["total_distance"] for a in answers.values())
     assert "<iframe" in view
     assert ui.open_viewer("savings", (problem, answers)) == viewer(problem, answers["savings"])
 
 
-def test_the_map_shows_every_route_customer_and_split_order():
+def sent(html):
+    """The data the explorer page receives."""
+    page = unescape(re.search(r'srcdoc="([^"]*)"', html)[1])
+    return page, json.loads(re.search(r"^const data = (.*);$", page, re.M)[1])
+
+
+def test_the_explorer_gets_every_route_customer_and_split_order():
     problem = sample_problem("L20", 3)
     answer = solve(problem, "network")
     assert answer["split_customers"] > 0
-    svg = ET.fromstring(re.search(r'<svg [^>]*role="img".*?</svg>', maps(problem, {"network": answer}), re.S)[0])
-    kinds = [e.get("class") for e in svg.iter()]
-    assert kinds.count("route") == answer["trucks"]
-    assert kinds.count("split") == answer["split_customers"]
-    assert kinds.count("split") + kinds.count("customer") == 20
+    data = sent(viewer(problem, answer))[1]
+    assert len(data["routes"]) == answer["trucks"] and data["method"] == "Neural network"
+    assert [(c["id"], c["x"], c["y"]) for c in data["customers"]] == [(c["customer_id"], c["x"], c["y"]) for c in problem["customers"]]
+    visits = [s["customer"] for r in data["routes"] for s in r["stops"]]
+    assert sum(visits.count(c) > 1 for c in set(visits)) == answer["split_customers"]
+    assert set(visits) == set(range(1, 21))
 
 
 def test_names_in_a_file_cannot_add_code_to_the_page():
@@ -50,12 +55,11 @@ def test_names_in_a_file_cannot_add_code_to_the_page():
     data = json.loads(json.dumps(generate_instance(4, 5_500_000)).replace("c1_b0", "c1" + evil.replace('"', '\\"')))
     problem = check_problem({**data, "name": evil})
     answer = solve(problem, "savings")
-    for html in (viewer(problem, answer), maps(problem, {"savings": answer}), result_table({"savings": answer}), ui.download_link(problem)):
+    for html in (viewer(problem, answer), result_table({"savings": answer}), ui.download_link(problem)):
         assert "<script>alert" not in html and "<img" not in html
-    page = unescape(re.search(r'srcdoc="([^"]*)"', viewer(problem, answer))[1])
+    page, data = sent(viewer(problem, answer))
     assert page.count("</script>") == 1 and "<img" not in page
-    sent = json.loads(re.search(r"^const data = (.*);$", page, re.M)[1])
-    assert sent["routes"] == answer["routes"]  # the box names still arrive unchanged
+    assert data["routes"] == answer["routes"]  # the box names still arrive unchanged
 
 
 def test_uploaded_files(tmp_path):

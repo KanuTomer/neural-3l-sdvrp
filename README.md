@@ -13,10 +13,12 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
 1. **Fit predictors.** Packing is the slow part of the GA. A small network guesses where each truck fills up, and the packer confirms every truck. (A compiled packer has since made this step unnecessary.)
 2. **Neural route builder.** An attention model picks the next customer one at a time. It learns by reinforcement learning, with no example solutions. It solves each problem once from every starting customer and keeps the shortest result.
 3. **Methods to compare with.** The dissertation's baseline GA (baseline C) and its improved proposed model, nearest customer, and Clarke-Wright savings with 2-opt.
-4. **Demo.** A web app and an API: pick or upload a problem, let the network, savings and the proposed model solve it, compare their routes, and look inside every loaded truck in 3D.
+4. **Demo.** A web app and an API: pick or upload a problem, let the network, savings and the proposed model solve it, follow each truck's route on a map, and watch its boxes load in 3D.
 
 ## Demo
 Try it online: **[adeadkid-3l-sdvrp-demo.hf.space](https://adeadkid-3l-sdvrp-demo.hf.space)** (a free Hugging Face Space; after a quiet spell it sleeps, and the first visit takes about a minute to wake it). The API is at [/api/docs](https://adeadkid-3l-sdvrp-demo.hf.space/api/docs) there too.
+
+The same Space also runs the dissertation's own demo, [GA-based truck loading](https://adeadkid-3l-sdvrp-demo.hf.space/ga/) ([code](https://github.com/KanuTomer/GA-based-Truck-Loading)), on its own datasets and trucks. The two demos use different packers, so their numbers are not comparable; every comparison in this repository uses this repository's packer.
 
 To run it yourself with [Docker](https://www.docker.com/):
 
@@ -137,7 +139,7 @@ The dataset for training the fit predictors is not included; `scripts/build_fit_
 | Folder | Contents |
 |---|---|
 | `app/` | The demo app and the API (`Dockerfile` builds both) |
-| `deploy/huggingface/` | The Hugging Face Space: it downloads this release from GitHub and runs the app |
+| `deploy/huggingface/` | The Hugging Face Space: it downloads this release and the GA demo from GitHub and runs both |
 | `routing3l/` | Packer (original and compiled), problem generator, splitting, GAs, classical methods, fit predictors, GPU simulator, route model |
 | `scripts/` | Training, scoring and analysis |
 | `data/` | Three fixed test sets of 100 problems each |

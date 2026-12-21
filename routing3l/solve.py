@@ -1,6 +1,6 @@
 """One problem in, one checked solution out: what the demo app and the API both call (stage 4).
 
-  sample_problem   A problem from the project's own generator, by kind and number.
+  sample_problem   A problem from the project's own generator, by kind and number, with the depot near the middle.
   check_problem    Check a problem someone else wrote, and return a clean copy. ValueError says what is wrong.
   solve            Solve a problem with one method. The answer holds the routes and where every box goes.
   warm_up          Run every method once, so that the first real answer isn't slow.
@@ -11,6 +11,7 @@ Only the GAs' number of generations can differ. Every truck is confirmed by the 
 """
 from __future__ import annotations
 
+import random
 import threading
 import time
 from functools import lru_cache
@@ -48,13 +49,35 @@ _network_lock = threading.Lock()
 
 # --- problems -----------------------------------------------------------------------------------
 
+MIDDLE = (300, 700)  # sample problems keep their depot in this part of the map, on both axes
+_middle_seeds: list[int] = []
+_seeds_lock = threading.Lock()
+
+
+def _sample_seed(number: int) -> int:
+    """The seed of sample problem `number`: the number-th seed from SAMPLE_SEED whose depot lands in the middle.
+
+    The generator draws the depot first, so two random numbers tell where it goes. A depot at the edge of the map
+    makes every route a long spoke from that edge, which is a fair problem but a poor picture.
+    """
+    with _seeds_lock:
+        seed = _middle_seeds[-1] + 1 if _middle_seeds else SAMPLE_SEED
+        while len(_middle_seeds) <= number:  # all 100,000 take about 4 s; warm_up finds them at start-up
+            rng = random.Random(seed)
+            if all(MIDDLE[0] <= rng.randint(0, GRID) <= MIDDLE[1] for _ in range(2)):
+                _middle_seeds.append(seed)
+            seed += 1
+        return _middle_seeds[number]
+
+
 def sample_problem(kind: str, number: int) -> dict[str, Any]:
+    """A problem from the project's own generator with the depot near the middle of the map."""
     if kind not in KINDS:
         raise ValueError(f"Unknown kind of problem {kind!r}; choose from {', '.join(KINDS)}")
     if not 0 <= number < SAMPLES:
         raise ValueError(f"The problem number must be between 0 and {SAMPLES - 1}")
     customers, orders = KINDS[kind]
-    return {**generate_instance(customers, SAMPLE_SEED + number, orders=orders), "name": f"{kind} #{number}"}
+    return {**generate_instance(customers, _sample_seed(number), orders=orders), "name": f"{kind} #{number}"}
 
 
 def _number(value: Any, low: float, high: float, what: str) -> float:
@@ -199,6 +222,7 @@ def _truck(inst: Instance, route: dict[str, Any]) -> dict[str, Any]:
 
 
 def warm_up() -> None:
+    _sample_seed(SAMPLES - 1)
     for kind in KINDS:
         for split in (True, False):
             solve(sample_problem(kind, 0), "network", split)
