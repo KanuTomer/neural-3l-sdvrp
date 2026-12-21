@@ -48,6 +48,8 @@ SPLIT_OFFSETS, OVERFLOW_RATIO = (-5, 0, 5), 0.08
 FINAL_OFFSET, FINAL_OVERFLOW_RATIO = 8, 0.14
 ADAPTIVE_FRACTION, ADAPTIVE_MIN = 0.35, 12
 MAX_CANDIDATES, MAX_RELOCATIONS = 4, 6
+# Stage 5 goal "trucks_then_distance": a truck outweighs any distance, an overfull truck outweighs any truck.
+TRUCK_FIRST, INFEASIBLE_FIRST = 1_000_000, 100_000_000
 MAX_LONGER = 1.02             # a relocation may lengthen the routes by at most 2%
 FINAL_MAX_LONGER = 1.01
 ROUTE_BALANCE_PROB = 0.08
@@ -247,7 +249,10 @@ class ProposedGA:
             box_balance=sum(abs(x.boxes - mean_boxes) for x in loads),
             merged=merged, overflow=0 if split is None else sum(self.limit.overflows(r, split) for r in routes),
         )
-        return self._score(p), p
+        score = self._score(p)
+        if self.inst.goal == "trucks_then_distance":
+            score += TRUCK_FIRST * len(p.routes) + INFEASIBLE_FIRST * p.infeasible
+        return score, p
 
     @staticmethod
     def _is_tiny(route: Route, load: Loaded) -> bool:
@@ -471,7 +476,8 @@ class ProposedGA:
         score, best = self.adaptive(best_order)
         new_score, new = self.refine(best_order)
         if new_score < score and (
-                (len(new.routes) < len(best.routes) and new.distance <= best.distance * 1.01)
+                self.inst.goal == "trucks_then_distance"
+                or (len(new.routes) < len(best.routes) and new.distance <= best.distance * 1.01)
                 or (new.fill_min > best.fill_min + 1e-6 and new.distance <= best.distance * FINAL_MAX_LONGER)
                 or new.distance <= best.distance):
             score, best = new_score, new

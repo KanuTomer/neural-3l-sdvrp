@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from routing3l.packer import fits_best_of_4
+from routing3l.packer import GENDREAU, Rules, fits_best_of_4
 
 GENERATOR_VERSION = "0.1.0"
 CONTAINER = {"L": 4000.0, "W": 1800.0, "H": 1800.0}
@@ -77,6 +78,41 @@ def generate_instance(num_customers: int, seed: int, box_scale: float = BOX_SCAL
     }
 
 
+MAX_WEIGHT = 3500.0      # kg a 4.0 x 1.8 x 1.8 m truck may carry (a typical 14-foot light truck)
+DENSITY = 250.0          # kg per cubic metre, an average for parcel freight
+FRAGILE_SHARE = 0.2      # about every fifth box, as in Bortfeldt and Yi's B-Y instances
+
+
+def make_realistic(data: dict[str, Any], rules: Rules = GENDREAU, max_weight: float = MAX_WEIGHT,
+                   density: float = DENSITY, fragile_share: float = FRAGILE_SHARE) -> dict[str, Any]:
+    """The same problem with weights, fragile boxes, a weight limit and the loading rules (stage 5).
+
+    Each customer ships goods of one density, between half and one and a half times `density`; each box
+    is fragile with probability `fragile_share`. Both are drawn from the problem's name and the customer
+    number, so the same problem always gets the same values. An order may now be too big for one truck;
+    solution.direct_trips sends such orders out in full trucks first. Raises ValueError only if a single box
+    fits no empty truck under the rules (then the problem has no solution).
+    """
+    from routing3l.compiled_packer import fits_route
+
+    boxes = {b["box_id"]: dict(b) for b in data["boxes"]}
+    container = {**data["container"], "max_weight": max_weight}
+    alone = []
+    for c in data["customers"][1:]:
+        rng = random.Random(f"{data['name']}/{c['customer_id']}")
+        kg_per_mm3 = density * rng.uniform(0.5, 1.5) / 1e9
+        own = [boxes[i] for i in c["assigned_boxes"]]
+        for b in own:
+            b["weight"] = round(b["length"] * b["width"] * b["height"] * kg_per_mm3, 2)
+            b["fragile"] = rng.random() < fragile_share
+        if any(not fits_route(container, [[b]], rules) for b in own):
+            alone.append(c["customer_id"])
+    if alone:
+        raise ValueError(f"Under these rules a box of customers {alone} fits no empty truck")
+    return {**data, "container": container, "boxes": list(boxes.values()), "rules": asdict(rules),
+            "goal": "trucks_then_distance"}
+
+
 def save_instances(instances: list[dict[str, Any]], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(instances), encoding="utf-8")
@@ -93,6 +129,9 @@ class Instance:
     def __init__(self, data: dict[str, Any]) -> None:
         self.data = data
         self.container = {k: float(v) for k, v in data["container"].items()}
+        # Stage 5: the loading rules and the goal. Without "rules" everything works as in stages 1-4.
+        self.rules = Rules(**data["rules"]) if data.get("rules") is not None else None
+        self.goal = data.get("goal", "distance")  # or "trucks_then_distance"
         box_map = {b["box_id"]: b for b in data["boxes"]}
         depot = data["customers"][0]
         self.depot_xy = (float(depot["x"]), float(depot["y"]))
