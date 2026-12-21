@@ -22,7 +22,7 @@ from typing import Any, Callable
 
 from routing3l import packer
 from routing3l.instances import Instance
-from routing3l.solution import evaluate_solution, route_boxes, route_distance
+from routing3l.solution import evaluate_solution, route_distance, route_stops
 
 PENALTY_ALPHA = 10_000
 
@@ -85,7 +85,7 @@ class PackingDecoder:
         return result
 
     def _loads(self, route: list[int]) -> bool:
-        return packer.pack_best_of_4(self.inst.container, route_boxes(self.inst, route))["feasible"]
+        return packer.pack_route(self.inst.container, route_stops(self.inst, route), self.inst.rules)["feasible"]
 
     def decode(self, order: list[int]) -> list[list[int]]:
         routes: list[list[int]] = []

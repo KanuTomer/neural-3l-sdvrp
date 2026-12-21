@@ -14,7 +14,8 @@ from math import hypot
 from typing import Any
 
 from routing3l.instances import Instance
-from routing3l.packer import check_packing, pack_best_of_4
+from routing3l.compiled_packer import fits_route
+from routing3l.packer import check_packing, pack_route
 
 Stop = int | tuple[int, tuple[str, ...]]
 
@@ -31,15 +32,72 @@ def route_distance(inst: Instance, route: list[Stop]) -> float:
     return sum(hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(points, points[1:]))
 
 
-def route_boxes(inst: Instance, route: list[Stop]) -> list[dict[str, Any]]:
-    boxes = []
+def route_stops(inst: Instance, route: list[Stop]) -> list[list[dict[str, Any]]]:
+    """The boxes of each stop, in visiting order."""
+    stops = []
     for stop in route:
         if isinstance(stop, int):
-            boxes += inst.boxes[stop]
+            stops.append(list(inst.boxes[stop]))
         else:
             own = {b["box_id"]: b for b in inst.boxes[stop[0]]}
-            boxes += [own[i] for i in stop[1]]
-    return boxes
+            stops.append([own[i] for i in stop[1]])
+    return stops
+
+
+def route_boxes(inst: Instance, route: list[Stop]) -> list[dict[str, Any]]:
+    return [b for stop in route_stops(inst, route) for b in stop]
+
+
+def direct_trips(inst: Instance) -> tuple[list[list[Stop]], dict[str, Any]]:
+    """Forced splits (stage 5): orders the packer cannot load into an empty truck by themselves.
+
+    Such an order first sends out full trucks straight to the customer, until the rest fits one truck. Each
+    trip takes the customer's boxes from the largest down, every box that still fits. This is how Bortfeldt
+    and Yi treat big orders ("direct trips", their H variants). Returns the trips and the problem that is
+    left, in which these customers keep only their remaining boxes. Without rules, or when every order
+    fits, there are no trips and the problem is returned as it is.
+    """
+    if inst.rules is None:
+        return [], inst.data
+    trips: list[list[Stop]] = []
+    rest: dict[int, list[str]] = {}
+    for c in inst.customer_ids:
+        left = list(inst.boxes[c])
+        while not fits_route(inst.container, [left], inst.rules):
+            load: list[dict[str, Any]] = []
+            for b in sorted(left, key=lambda b: b["length"] * b["width"] * b["height"], reverse=True):
+                if fits_route(inst.container, [load + [b]], inst.rules):
+                    load.append(b)
+            if not load:
+                raise ValueError(f"A box of customer {c} fits no empty truck under the loading rules")
+            ids = {b["box_id"] for b in load}
+            trips.append([(c, tuple(b["box_id"] for b in left if b["box_id"] in ids))])
+            left = [b for b in left if b["box_id"] not in ids]
+        if len(left) < len(inst.boxes[c]):
+            rest[c] = [b["box_id"] for b in left]
+    if not trips:
+        return [], inst.data
+    gone = {b for trip in trips for _, ids in trip for b in ids}
+    data = {**inst.data,
+            "customers": [{**cu, "assigned_boxes": rest.get(cu["customer_id"], cu["assigned_boxes"])}
+                          for cu in inst.data["customers"]],
+            "boxes": [b for b in inst.data["boxes"] if b["box_id"] not in gone]}
+    return trips, data
+
+
+def with_trips(trips: list[list[Stop]], left: Instance, routes: list[list[Stop]]) -> list[list[Stop]]:
+    """The direct trips plus routes found for the problem left over, written for the original problem."""
+    def full(stop: Stop) -> Stop:
+        if isinstance(stop, int) and any(customer_of(s) == stop for trip in trips for s in trip):
+            return stop, tuple(b["box_id"] for b in left.boxes[stop])
+        return stop
+    return trips + [[full(s) for s in route] for route in routes]
+
+
+def loads(inst: Instance, route: list[Stop]) -> bool:
+    """Can one truck carry this route, under the instance's rules? The compiled packer; every method searches
+    with this. Without rules it is the stage 1-4 check, which ignores the visiting order."""
+    return fits_route(inst.container, route_stops(inst, route), inst.rules)
 
 
 def _stop(inst: Instance, stop: Stop) -> tuple[int, list[str]]:
@@ -75,8 +133,8 @@ def evaluate_solution(inst: Instance, routes: list[list[Stop]], allow_split: boo
     truck_volume = inst.container["L"] * inst.container["W"] * inst.container["H"]
     details = []
     for route, parts in zip(routes, stops):
-        packing = pack_best_of_4(inst.container, route_boxes(inst, parts))
-        check_packing(inst.container, packing)
+        packing = pack_route(inst.container, route_stops(inst, parts), inst.rules)
+        check_packing(inst.container, packing, inst.rules, route_boxes(inst, parts))
         details.append({
             "route": route,
             "distance": route_distance(inst, parts),

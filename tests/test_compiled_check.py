@@ -4,14 +4,18 @@ import pytest
 import torch
 
 from routing3l.compiled_check import CompiledCheck, SplitCompiledCheck
-from routing3l.instances import generate_instance
+from routing3l.instances import Instance, generate_instance, make_realistic
+from routing3l.solution import direct_trips
 from routing3l.simulator import InstanceBatch, PackerCheck, RouteSimulator, SplitPackerCheck, SplitSimulator
 
 
+@pytest.mark.parametrize("rules", [False, True])
 @pytest.mark.parametrize("orders", ["large", "normal"])
 @pytest.mark.parametrize("split", [True, False])
-def test_same_routes_and_boxes_as_the_original_packer(orders, split):
+def test_same_routes_and_boxes_as_the_original_packer(orders, split, rules):
     data = [generate_instance(15, 5_300_500 + i, orders=orders) for i in range(4)]
+    if rules:  # stage 5: weights, fragile boxes and the loading rules; orders too big for one truck go first
+        data = [direct_trips(Instance(make_realistic(d)))[1] for d in data]
     simulator = SplitSimulator if split else RouteSimulator
     original, compiled = (SplitPackerCheck, SplitCompiledCheck) if split else (PackerCheck, CompiledCheck)
     torch.manual_seed(0)

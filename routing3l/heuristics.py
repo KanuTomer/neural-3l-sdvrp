@@ -22,9 +22,8 @@ from math import hypot
 from typing import Any, Callable
 
 from routing3l import packer
-from routing3l.compiled_packer import fits_best_of_4
 from routing3l.instances import Instance
-from routing3l.solution import Stop, evaluate_solution, route_boxes, route_distance
+from routing3l.solution import Stop, evaluate_solution, loads, route_distance
 from routing3l.split import MAX_PARTS, SplitDecoder, split_move
 
 Route = list[Stop]
@@ -35,7 +34,7 @@ def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
 
 
 def fits(inst: Instance, route: Route) -> bool:
-    return fits_best_of_4(inst.container, route_boxes(inst, route))
+    return loads(inst, route)
 
 
 def nearest(inst: Instance) -> list[Route]:

@@ -18,10 +18,9 @@ from __future__ import annotations
 from itertools import combinations
 from typing import Iterable
 
-from routing3l.compiled_packer import fits_best_of_4
 from routing3l.ga_baseline_c import PackingDecoder
 from routing3l.instances import Instance
-from routing3l.solution import Stop, customer_of, route_boxes, route_distance
+from routing3l.solution import Stop, customer_of, loads, route_distance
 
 Route = list[Stop]
 MAX_PARTS = 3  # split_move divides one order over at most this many trucks
@@ -33,7 +32,7 @@ class WholeDecoder(PackingDecoder):
     times with SplitDecoder, so that both use the same check."""
 
     def _loads(self, route: Route) -> bool:
-        return fits_best_of_4(self.inst.container, route_boxes(self.inst, route))
+        return loads(self.inst, route)
 
 
 class SplitDecoder(WholeDecoder):

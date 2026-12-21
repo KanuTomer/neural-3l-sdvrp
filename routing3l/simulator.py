@@ -36,9 +36,9 @@ import torch.nn.functional as F
 from routing3l.fit_mlp import running_features
 from routing3l.fit_model import FitNet
 from routing3l.instances import BOXES_PER_CUSTOMER, Instance
-from routing3l.packer import pack_best_of_4
+from routing3l.packer import Rules, pack_route
 from routing3l.predict_decoder import VOL_CAP, MLPPredictor
-from routing3l.solution import Stop, route_boxes
+from routing3l.solution import Stop, route_stops
 from routing3l.split import SplitDecoder
 
 MAX_TRUCK_BOXES = 96  # longest truck in the fit predictors' training data
@@ -343,8 +343,8 @@ class FitNetCheck(LoadCheck):
         self.volume = self.volume + self.batch.volume[b, customer]
 
 
-def _packs(container: dict[str, float], boxes: list[dict[str, Any]]) -> bool:
-    return pack_best_of_4(container, boxes)["feasible"]
+def _packs(container: dict[str, float], stops: list[list[dict[str, Any]]], rules: Rules | None) -> bool:
+    return pack_route(container, stops, rules)["feasible"]
 
 
 class PackerCheck(LoadCheck):
@@ -363,9 +363,9 @@ class PackerCheck(LoadCheck):
         asked = [(b, k, self.trucks[b][k] + (chosen[b][k],)) for b, k in ask.nonzero().tolist()]
         new = list({(b, route) for b, _, route in asked if route not in self.cache[b]})
         insts = [self.batch.instances[b] for b, _ in new]
-        boxes = [route_boxes(inst, list(route)) for inst, (_, route) in zip(insts, new)]
+        stops = [route_stops(inst, list(route)) for inst, (_, route) in zip(insts, new)]
         run = partial(self.pool.map, chunksize=16) if self.pool else map
-        for (b, route), answer in zip(new, run(_packs, [i.container for i in insts], boxes)):
+        for (b, route), answer in zip(new, run(_packs, [i.container for i in insts], stops, [i.rules for i in insts])):
             self.cache[b][route] = answer
         out = torch.zeros(ask.shape, dtype=torch.bool)
         for b, k, route in asked:

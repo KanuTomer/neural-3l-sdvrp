@@ -7,13 +7,20 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
 ## The problem
 - One depot, 20 or 50 customers, and 3D boxes for each customer. The goal is the shortest total distance.
 - Trucks are 4000 × 1800 × 1800 mm. The boxes are sized so that loading, not a box count, decides when a truck is full.
-- The packer keeps boxes inside the truck and stops them overlapping, with all 6 rotations allowed. It does **not** check weight, support from below or unloading order.
+- The packer keeps boxes inside the truck and stops them overlapping, with all 6 rotations allowed. Stages 1–4 do **not** check weight, support from below or unloading order. Stage 5 adds those rules as an option (below).
 
 ## What's here
 1. **Fit predictors.** Packing is the slow part of the GA. A small network guesses where each truck fills up, and the packer confirms every truck. (A compiled packer has since made this step unnecessary.)
 2. **Neural route builder.** An attention model picks the next customer one at a time. It learns by reinforcement learning, with no example solutions. It solves each problem once from every starting customer and keeps the shortest result.
 3. **Methods to compare with.** The dissertation's baseline GA (baseline C) and its improved proposed model, nearest customer, and Clarke-Wright savings with 2-opt.
 4. **Demo.** A web app and an API: pick or upload a problem, let the network, savings and the proposed model solve it, follow each truck's route on a map, and watch its boxes load in 3D.
+5. **Realistic loading (stage 5, in progress).**
+   - **The rules:** an optional setting with the five rules of the published problem (Bortfeldt and Yi, 2020): weight limit, unloading order, boxes kept upright, 75% support from below, and fragile boxes.
+   - **A stronger packer** for them: extreme points, where a box may rest across several boxes.
+   - **Big orders:** orders too big for one truck go out in full trucks first.
+   - **Cost:** with the rules, every method needs 45–65% more trucks.
+   - **Who wins:** the proposed GA, which aims for fewest trucks, uses the fewest. The network beats savings on large orders but not on normal ones.
+   - With the rules off, every earlier result is unchanged. [reports/stage5.md](reports/stage5.md) has the details.
 
 ## Demo
 Try it online: **[adeadkid-3l-sdvrp-demo.hf.space](https://adeadkid-3l-sdvrp-demo.hf.space)** (a free Hugging Face Space; after a quiet spell it sleeps, and the first visit takes about a minute to wake it). The API is at [/api/docs](https://adeadkid-3l-sdvrp-demo.hf.space/api/docs) there too.

@@ -28,7 +28,7 @@ from routing3l.heuristics import savings, two_opt
 from routing3l.instances import CONTAINER, GRID, Instance, generate_instance
 from routing3l.route_model import RouteNet, build_routes
 from routing3l.simulator import InstanceBatch, MLPCheck
-from routing3l.solution import Stop, customer_of, evaluate_solution
+from routing3l.solution import Stop, customer_of, direct_trips, evaluate_solution, with_trips
 from routing3l.split import MAX_PARTS, SplitDecoder, WholeDecoder, split_move
 
 RESULTS = Path(__file__).resolve().parent.parent / "results"
@@ -185,8 +185,10 @@ def solve(data: dict[str, Any], method: str, split: bool = True, gens: int = 200
         raise ValueError(f"Unknown method {method!r}; choose from {', '.join(METHODS)}")
     if method in GAS and not 1 <= gens <= MAX_GENS:
         raise ValueError(f"The number of generations must be between 1 and {MAX_GENS}")
-    inst, network, notes = Instance(data), None, []
+    original, network, notes = Instance(data), None, []
     start = time.perf_counter()
+    trips, data = direct_trips(original)  # stage 5: orders too big for one truck go out in full trucks first
+    inst = Instance(data)
     if method == "network":
         network, notes = choose_network(inst, split)
         routes = _network(data, network, device)
@@ -196,14 +198,16 @@ def solve(data: dict[str, Any], method: str, split: bool = True, gens: int = 200
         config, decoder = GAConfig(gens=gens, seed=seed), SplitDecoder if split else WholeDecoder
         routes = run_proposed(data, config, decoder)["routes"]
     routes = two_opt(inst, split_move(SplitDecoder(inst), two_opt(inst, routes), MAX_PARTS if split else 1))
+    routes = with_trips(trips, inst, routes)
     seconds = time.perf_counter() - start
 
-    checked = evaluate_solution(inst, routes, allow_split=split)
+    inst = original
+    checked = evaluate_solution(inst, routes, allow_split=split or bool(trips))
     if checked["infeasible_routes"]:
         raise RuntimeError(f"{method} returned a truck that can't be loaded ({data['name']})")
     return {
         "problem": data["name"], "method": method, "split": split, "gens": gens if method in GAS else None,
-        "network": network, "notes": notes, "seconds": seconds,
+        "network": network, "notes": notes, "seconds": seconds, "direct_trips": len(trips),
         **{k: checked[k] for k in ("total_distance", "trucks", "mean_fill", "split_customers", "extra_stops")},
         "routes": [_truck(inst, r) for r in checked["routes"]],
     }
