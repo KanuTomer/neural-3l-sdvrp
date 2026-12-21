@@ -6,3 +6,4 @@ data/*.npz
 *.log
 Neural routing with 3D loading build brief.md
 *.last.pt
+data/published/

@@ -17,6 +17,7 @@ Two kinds of order, with the same box sizes:
 from __future__ import annotations
 
 import json
+from math import hypot
 import random
 from dataclasses import asdict
 from pathlib import Path
@@ -143,3 +144,14 @@ class Instance:
             self.customer_ids.append(cid)
             self.xy[cid] = (float(c["x"]), float(c["y"]))
             self.boxes[cid] = [box_map[b] for b in c["assigned_boxes"]]
+        # Stage 5c: published problems give a table of distances (site 0 is the depot) instead of
+        # straight lines between coordinates.
+        self.table = data.get("distances")
+        self._pos = {0: self.depot_xy, **self.xy}
+
+    def distance(self, a: int, b: int) -> float:
+        """Distance between sites a and b (0 = depot): from the table if the problem has one, else a straight line."""
+        if self.table is not None:
+            return self.table[a][b]
+        p, q = self._pos[a], self._pos[b]
+        return hypot(p[0] - q[0], p[1] - q[1])

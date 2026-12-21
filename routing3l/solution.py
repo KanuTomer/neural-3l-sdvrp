@@ -10,7 +10,6 @@ Saved as JSON, the second kind becomes a list of lists, which the checker also a
 from __future__ import annotations
 
 from collections import Counter
-from math import hypot
 from typing import Any
 
 from routing3l.instances import Instance
@@ -25,11 +24,11 @@ def customer_of(stop: Stop) -> int:
 
 
 def route_distance(inst: Instance, route: list[Stop]) -> float:
-    """Depot -> customers in order -> depot, straight-line (Euclidean) distance."""
+    """Depot -> customers in order -> depot: straight lines, or the problem's distance table (stage 5c)."""
     if not route:
         return 0.0
-    points = [inst.depot_xy] + [inst.xy[customer_of(s)] for s in route] + [inst.depot_xy]
-    return sum(hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(points, points[1:]))
+    sites = [0] + [customer_of(s) for s in route] + [0]
+    return sum(inst.distance(a, b) for a, b in zip(sites, sites[1:]))
 
 
 def route_stops(inst: Instance, route: list[Stop]) -> list[list[dict[str, Any]]]:
@@ -71,7 +70,8 @@ def direct_trips(inst: Instance) -> tuple[list[list[Stop]], dict[str, Any]]:
             if not load:
                 raise ValueError(f"A box of customer {c} fits no empty truck under the loading rules")
             ids = {b["box_id"] for b in load}
-            trips.append([(c, tuple(b["box_id"] for b in left if b["box_id"] in ids))])
+            # Keep the boxes in the order just checked: the packer's answer can depend on it.
+            trips.append([(c, tuple(b["box_id"] for b in load))])
             left = [b for b in left if b["box_id"] not in ids]
         if len(left) < len(inst.boxes[c]):
             rest[c] = [b["box_id"] for b in left]

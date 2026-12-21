@@ -20,6 +20,7 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
    - **Big orders:** orders too big for one truck go out in full trucks first.
    - **Cost:** with the rules, every method needs 45–65% more trucks.
    - **Who wins:** the proposed GA, which aims for fewest trucks, uses the fewest. The network beats savings on large orders but not on normal ones.
+   - **The published problems:** a reader for Bortfeldt and Yi's 35 instances (download the data yourself; its licence doesn't allow it here). Problems may now give distances as a table, such as real road distances. Every instance is checked to have a solution under the rules.
    - With the rules off, every earlier result is unchanged. [reports/stage5.md](reports/stage5.md) has the details.
 
 ## Demo
