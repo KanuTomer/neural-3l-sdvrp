@@ -38,6 +38,17 @@ def test_every_answer_delivers_every_box_once_inside_its_truck(method, split):
     assert split or not part_orders
 
 
+def test_sample_problems_have_the_depot_near_the_middle():
+    seeds = []
+    for number in (0, 1, 2, 500, 99_999):
+        problem = sample_problem("R20", number)
+        depot = problem["customers"][0]
+        assert 300 <= depot["x"] <= 700 and 300 <= depot["y"] <= 700
+        assert problem == {**generate_instance(20, problem["seed"]), "name": f"R20 #{number}"}
+        seeds.append(problem["seed"])
+    assert seeds == sorted(set(seeds)) and 3_000_000 <= seeds[0] and seeds[-1] < 5_000_000  # clear of the unit tests
+
+
 def test_the_network_fits_the_problem():
     for kind, names in {"R20": ("route_R20", "route_R20"), "R50": ("route_R50", "route_R50"),
                         "L20": ("route_L20_split_1h", "route_L20_whole_1h")}.items():

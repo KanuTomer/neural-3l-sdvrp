@@ -7,7 +7,7 @@ No network was trained and no result was re-tuned in this stage.
 ## 1. What a visitor can do
 - **Pick a problem:** 20 customers with large orders, 20 or 50 with normal orders, by number or at random. Or upload a file with 2 to 50 customers for this project's truck. Sample problems come from a range of seeds that no training, development or test run used.
 - **Compare methods:** the neural network, savings and the proposed model (GA), with or without splitting, and 10 to 1,000 GA generations. Baseline C is left out of the demo at my request; the reports still include it.
-- **See the results:** a scoreboard with each method's distance, trucks, split orders and time, beside its average over the 100 test problems of that kind. One problem proves little, so the averages are always shown, including where the network does worse. Each method also gets a route map.
+- **See the results:** a scoreboard with each method's distance, trucks, split orders and time, beside its average over the 100 test problems of that kind. One problem proves little, so the averages are always shown, including where the network does worse. Each answer can then be followed on the route map.
 - **Look inside the trucks:** a 3D view of every truck, with each customer's boxes picked out and the loading order shown box by box.
 
 The network trained on the most similar problems is chosen automatically. When a problem differs from its training (another number of customers, or orders of an unusual size), the page says so.
@@ -45,4 +45,11 @@ The stage 3 report said the network "also needs a GPU" to solve problems. That w
 - **The 3D view loads Three.js and the fonts from the internet,** so it doesn't work offline. The routes, the scoreboard and the API do.
 - **The image is 2.1 GB,** mostly PyTorch, even without its GPU parts.
 - **The app and the API queue separately,** two solves each, so at worst four run together.
-- **It has only run on this laptop.** It hasn't been put online, and its behaviour under many visitors is untested.
+- **Its behaviour under many visitors is untested.** It runs online on one free CPU of a Hugging Face Space (see below).
+
+## 6. Version 0.6.0: online, and easier to read
+- **Online.** The demo runs on a free [Hugging Face Space](https://adeadkid-3l-sdvrp-demo.hf.space), beside the dissertation's own [GA demo](https://adeadkid-3l-sdvrp-demo.hf.space/ga/). The two use different packers and are not compared with each other.
+- **Sample problems keep the depot near the middle of the map** (300 to 700 on both axes). They come from the same generator as before; only seeds whose depot lands there are used. With the depot at an edge, every route was a long spoke from that edge, which made the maps hard to read. Uploaded problems are unchanged, and the test averages beside each answer still come from the 100 test problems.
+- **The route explorer replaces the three small maps.** It shows one method's answer at a time on a large map. Picking a truck numbers its stops and fades the other routes, and the 3D view then loads that truck: the boxes fly in one by one, in the order the packer placed them, as in the GA demo.
+- **The look follows the GA demo:** a dark hero and stage, teal, amber and coral, and its fonts.
+- No network was trained and no result changed.
