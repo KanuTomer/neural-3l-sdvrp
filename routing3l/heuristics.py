@@ -18,7 +18,6 @@ Comparing the two shows what splitting itself adds.
 from __future__ import annotations
 
 import time
-from math import hypot
 from typing import Any, Callable
 
 from routing3l import packer
@@ -29,10 +28,6 @@ from routing3l.split import MAX_PARTS, SplitDecoder, split_move
 Route = list[Stop]
 
 
-def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
-    return hypot(a[0] - b[0], a[1] - b[1])
-
-
 def fits(inst: Instance, route: Route) -> bool:
     return loads(inst, route)
 
@@ -40,21 +35,21 @@ def fits(inst: Instance, route: Route) -> bool:
 def nearest(inst: Instance) -> list[Route]:
     left, routes = set(inst.customer_ids), []
     while left:
-        route, pos = [], inst.depot_xy
+        route, pos = [], 0
         while left:
-            c = min(left, key=lambda cid: (_dist(inst.xy[cid], pos), cid))
+            c = min(left, key=lambda cid: (inst.distance(cid, pos), cid))
             if route and not fits(inst, route + [c]):  # one customer always fits (instances.py)
                 break
             route.append(c)
             left.remove(c)
-            pos = inst.xy[c]
+            pos = c
         routes.append(route)
     return routes
 
 
 def savings(inst: Instance) -> list[Route]:
-    ids, xy, depot = inst.customer_ids, inst.xy, inst.depot_xy
-    pairs = sorted(((_dist(depot, xy[a]) + _dist(depot, xy[b]) - _dist(xy[a], xy[b]), a, b)
+    ids, d = inst.customer_ids, inst.distance
+    pairs = sorted(((d(0, a) + d(0, b) - d(a, b), a, b)
                     for i, a in enumerate(ids) for b in ids[i + 1:]), reverse=True)
     trip = {c: [c] for c in ids}  # customer -> the trip it is on now
     for saving, a, b in pairs:

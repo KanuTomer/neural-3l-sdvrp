@@ -1,4 +1,4 @@
-# Stage 5 report: realistic loading and the published benchmark (in progress: 5a and 5b)
+# Stage 5 report: realistic loading and the published benchmark (in progress: 5a to 5c)
 
 **Short answer so far: the published problem is much harder than ours in five ways, and our network cannot take its problems without changes.** The rules below come from Bortfeldt and Yi's working paper, which appeared in EJOR 282(2), 2020. This part changed no code.
 
@@ -67,7 +67,7 @@ Two cross-checks pass:
 - **Results:** the best of the ten published runs per instance matches the paper's Tables 5 and 8 exactly (for example Sha15: 71 trucks and 4,795.4; B-Y1: 37 trucks and 2,081.6).
 
 Further details:
-- **Weights:** Shanghai boxes all weigh 1 kg, so weight never binds there. In the B-Y set it can.
+- **Weights:** Shanghai boxes all weigh 1 kg, so weight never binds there. (5a said it can bind in the B-Y set; 5c measured that it doesn't, see below.)
 - **Fragile boxes:** 2% to 18% of boxes per B-Y instance, and up to 7% in the Shanghai set.
 
 ### What this means for the plan
@@ -167,3 +167,105 @@ These use the extreme-point packer and the same pipeline as the demo: the method
 ### Limits
 - Our generator's boxes are random and very mixed, unlike the published sets, which use few box sizes. This makes upright packing harder here than there.
 - The extreme-point packer is a heuristic. Bortfeldt and Yi's layer patterns may still pack the published boxes better, as the 20–33% gap suggests.
+
+## 5c. Reading the published instances
+
+### What was built
+- **A reader,** `routing3l/published.py`. `load_published("Sha01")` turns one file into a problem in this project's layout:
+  - sizes go from cm to mm;
+  - each box line ("72 boxes of this size") becomes 72 separate boxes, each with its weight and fragile flag;
+  - the distances become a full table;
+  - the problem carries the loading rules and the goal "fewest trucks, then distance".
+- **The data stays out of the repository.** The licence (CC BY-NC 3.0) doesn't fit this repository's MIT licence. The reader reads the zip you download yourself, from `data/published/` (ignored by git), and checks its fingerprint.
+- **Built-in checks:** the reader refuses a file whose box count differs from its header, which lacks a distance for some pair of sites, or which repeats a pair.
+- **Published results:** `published_results()` reads the authors' result sheet from the same zip, giving the best and mean of the ten runs per instance.
+- **Distances from a table.** Until now every distance was a straight line between two positions. A problem may now carry a table instead, and the two places that measure distance (the route length, and the savings and nearest-customer heuristics) read it from there. Generated problems still use straight lines, computed exactly as before.
+- **Positions for code that needs them.** The network reads x, y positions, and the files have none. The reader recovers positions from the table with classical multidimensional scaling (MDS): it finds the 2D points whose straight-line distances come closest to the table. No solver uses them for distance; they only let position-based code run. How the network should see these problems is a question for 5d.
+- **A check script,** `scripts/check_published.py`, gives the table below.
+
+Two things the files do differently than expected:
+- **One truck type per file.** The Shanghai set uses four trucks (2.5 t at 415×180×175 cm up to 26.46 t at 1202×235×270 cm), but each file uses only one. So the code needs no support for mixed fleets.
+- **"Box types" in the header means different things:** distinct sizes in the Shanghai files, and box lines in the B-Y files. The reader accepts either; the box count must match exactly.
+
+### Checks on all 35 instances
+Measured with our packer and the Gendreau rules. Here "direct trips" are full trucks sent to one customer whose order doesn't fit one truck (their "shuttle tours"). The truck bounds are the total box volume (or weight) divided by one truck's, rounded up. No solution can use fewer trucks, so a bound above the published best would mean the file was misread.
+
+| Instance | Customers | Boxes | Direct trips: ours (theirs) | Trucks by volume | by weight | Published best | Triangle breaks | MDS error, mean / max |
+|---|---|---|---|---|---|---|---|---|
+| Sha01 | 5 | 261 | 0 (0) | 2 | 1 | 3 / 562.6 | 3.3% | 11.5% / 52% |
+| Sha02 | 8 | 167 | 6 (6) | 6 | 1 | 9 / 2,786.6 | 2.4% | 7.0% / 53% |
+| Sha03 | 10 | 73 | 1 (1) | 3 | 1 | 4 / 393.0 | 3.8% | 12.7% / 92% |
+| Sha04 | 12 | 204 | 1 (1) | 3 | 1 | 4 / 349.7 | 3.3% | 10.6% / 179% |
+| Sha05 | 12 | 228 | 2 (3) | 4 | 1 | 6 / 1,447.6 | 4.9% | 17.7% / 137% |
+| Sha06 | 15 | 228 | 4 (4) | 4 | 1 | 8 / 479.6 | 7.7% | 17.8% / 339% |
+| Sha07 | 16 | 439 | 7 (8) | 7 | 1 | 12 / 1,694.8 | 4.9% | 27.0% / 371% |
+| Sha08 | 18 | 303 | 1 (1) | 6 | 1 | 8 / 352.7 | 4.3% | 30.0% / 351% |
+| Sha09 | 27 | 734 | 6 (6) | 8 | 1 | 13 / 928.7 | 5.1% | 23.1% / 1254% |
+| Sha10 | 31 | 590 | 7 (4) | 9 | 1 | 14 / 1,590.1 | 5.8% | 24.4% / 488% |
+| Sha11 | 46 | 1,549 | 14 (15) | 16 | 1 | 26 / 521.5 | 7.7% | 125.7% / 9626% |
+| Sha12 | 35 | 623 | 6 (8) | 10 | 1 | 17 / 2,942.1 | 3.5% | 13.7% / 459% |
+| Sha13 | 64 | 1,494 | 11 (9) | 18 | 1 | 27 / 3,097.3 | 12.6% | 78.5% / 4348% |
+| Sha14 | 101 | 2,659 | 20 (21) | 26 | 1 | 44 / 1,522.5 | 13.3% | 84.3% / 10342% |
+| Sha15 | 200 | 4,776 | 30 (29) | 42 | 1 | 71 / 4,795.4 | 12.5% | 78.7% / 34472% |
+| by_01 | 50 | 3,535 | 0 (0) | 26 | 5 | 37 / 2,081.6 | 0.07% | 0.1% / 2% |
+| by_02 | 50 | 1,295 | 0 (0) | 10 | 5 | 15 / 1,044.2 | 0.07% | 0.1% / 2% |
+| by_03 | 50 | 3,377 | 1 (0) | 26 | 5 | 37 / 2,071.0 | 0.07% | 0.1% / 2% |
+| by_04 | 50 | 1,442 | 0 (0) | 11 | 5 | 18 / 1,149.6 | 0.07% | 0.1% / 2% |
+| by_05 | 75 | 5,218 | 0 (0) | 38 | 10 | 54 / 2,961.2 | 0.07% | 0.1% / 2% |
+| by_06 | 75 | 2,135 | 0 (0) | 17 | 10 | 25 / 1,541.4 | 0.07% | 0.1% / 2% |
+| by_07 | 75 | 5,116 | 0 (0) | 40 | 10 | 57 / 3,215.8 | 0.07% | 0.1% / 2% |
+| by_08 | 75 | 2,054 | 0 (0) | 16 | 10 | 26 / 1,606.8 | 0.07% | 0.1% / 2% |
+| by_09 | 100 | 6,861 | 0 (0) | 51 | 8 | 71 / 4,014.9 | 0.07% | 0.1% / 2% |
+| by_10 | 100 | 2,854 | 0 (0) | 22 | 8 | 34 / 2,077.3 | 0.07% | 0.1% / 2% |
+| by_11 | 100 | 6,866 | 2 (0) | 53 | 8 | 76 / 4,386.6 | 0.07% | 0.1% / 2% |
+| by_12 | 100 | 2,680 | 0 (0) | 21 | 8 | 34 / 2,151.3 | 0.07% | 0.1% / 2% |
+| by_13 | 150 | 10,356 | 1 (0) | 77 | 12 | 109 / 6,022.4 | 0.08% | 0.1% / 2% |
+| by_14 | 150 | 4,508 | 0 (0) | 32 | 12 | 48 / 2,888.3 | 0.08% | 0.1% / 2% |
+| by_15 | 150 | 10,082 | 3 (0) | 79 | 12 | 117 / 6,451.1 | 0.08% | 0.1% / 2% |
+| by_16 | 150 | 3,904 | 0 (0) | 31 | 12 | 51 / 3,177.8 | 0.08% | 0.1% / 2% |
+| by_17 | 199 | 14,230 | 1 (0) | 103 | 16 | 148 / 8,456.4 | 0.08% | 0.1% / 13% |
+| by_18 | 199 | 5,790 | 0 (0) | 41 | 16 | 65 / 3,647.1 | 0.08% | 0.1% / 13% |
+| by_19 | 199 | 13,058 | 5 (0) | 102 | 16 | 154 / 9,296.4 | 0.08% | 0.1% / 13% |
+| by_20 | 199 | 5,797 | 0 (0) | 45 | 16 | 73 / 4,351.4 | 0.08% | 0.1% / 13% |
+
+What this shows:
+- **Every problem has a solution under our rules:** every single box fits an empty truck. Reading all 35 files and checking them takes 4.5 s.
+- **The bounds are below the published best everywhere,** so sizes and units are read correctly.
+- **Weight never binds, in either set.** The B-Y trucks may carry 140–200 t, and the weight bound (5–16 trucks) is far below the volume bound (26–103 trucks). Only volume and the loading rules decide the trucks.
+- **Direct trips:**
+  - On Shanghai, our count is close to the authors' (for example 30 against 29 on Sha15).
+  - On B-Y, their solutions use none, but our packer needs 1–5 in six instances. So their packer fits some whole orders into one truck that ours can't, another sign of the packing gap found in 5b.
+- **Distances:**
+  - The B-Y distances behave like straight lines. MDS reproduces them to 0.1% on average; the small breaks come from rounding.
+  - The Shanghai road distances often break the triangle inequality: in 2–13% of triples (i, j, k), going from i to k directly is longer than going through j, sometimes by far. So no flat map fits them, and the MDS positions are poor there (mean error 7–126%).
+  - The solvers use the table exactly as published, so this doesn't affect their distances. It does mean a network that reads positions would see a distorted Shanghai map.
+
+### Two bugs found and fixed
+**Direct trips kept the wrong box order.** The smoke test failed on Sha02: the final check rejected a direct trip. `direct_trips` checked each trip with its boxes sorted largest first, but recorded them in their original order, and our packer's answer can depend on that order. Trips now keep the order that was checked.
+- This came from 5b. The 5b runs never hit it: `solve()` would have stopped with an error.
+- It changes only the order of boxes inside a trip, not which boxes go, so the 5b numbers stand.
+- A test now checks that every direct trip of Sha02 and Sha07 loads in its own recorded order.
+
+**The splitting clean-up could loop forever.** On Sha03, `split_move` (the clean-up that moves part of an order to another truck) kept moving customer 5 back and forth, with no change in distance.
+- The cause: it estimates a move as the sum of the insertion costs into the 2 or 3 trucks it plans to use. If the first truck can take the whole order, the move really uses only one. Shanghai's road distances break the triangle inequality, so an insertion can cost *less than nothing* (a detour through a customer that is shorter than the direct road). The estimate then counts a gain from a truck the move never uses.
+- The fix: a move is accepted only if the real total distance goes down.
+- With straight-line distances no insertion can cost less than nothing, so generated problems never hit this case. The 1,200-answer recheck confirms nothing changed for them.
+- A test solves Sha03 with savings.
+
+### Smoke test
+Savings with splitting, through `solve()`, on the three smallest Shanghai instances and one 50-customer B-Y instance. These numbers come from one run each, at very different time budgets from the authors' (they ran up to 240 s per instance), so they are a check that the pipeline works, not a result.
+
+| Instance | Savings: trucks / distance | Direct trips | Fill | Time | Published best |
+|---|---|---|---|---|---|
+| Sha01 | 3 / 562.6 | 0 | 55% | 1.4 s (includes compiling) | 3 / 562.6 |
+| Sha02 | 9 / 2,785.1 | 6 | 59% | 0.06 s | 9 / 2,786.6 |
+| Sha03 | 4 / 401.5 | 1 | 54% | 0.02 s | 4 / 393.0 |
+| by_02 | 15 / 1,029.6 | 0 | 63% | 9.4 s | 15 / 1,044.2 |
+
+- Every truck passes the independent check of all five rules.
+- **Two results look too good, so they need checking before anything is claimed.** On Sha02 and by_02, plain savings matches the published trucks with a slightly *shorter* distance than the best published run. In 5b, packing by_02 without any routing needed 18 trucks against their 15. A simple method beating a tuned published one more likely means our rules are looser than theirs somewhere (for example how LIFO or support is defined), or that distances are counted differently. Stage 6 must check this against the paper before any comparison.
+- **Time:** at 50 customers and 1,295 boxes, savings takes about 9 s: 1.4 s to build the routes, 5.7 s for the splitting clean-up, 2.2 s for the final check. The largest instances (199 customers, up to 14,230 boxes) will take much longer; stage 6 will measure that first.
+
+### Checks
+- All tests pass, 259 in total: 17 are new, for the reader, the distance table and both fixes. The 8 that need the real data are skipped without it.
+- Generated problems are unchanged: re-solving the 1,200 saved network and savings answers, after both fixes, gives the same results (1,200 of 1,200, largest difference 0).

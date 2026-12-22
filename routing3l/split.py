@@ -127,7 +127,11 @@ def split_move(decoder: SplitDecoder, routes: list[Route], max_parts: int = MAX_
             for cost, _, group in sorted(g for g in groups if g[0] < saved - 1e-6):
                 new = _share(decoder, others, cid, group)
                 # Also check trucks that only lost boxes: for a heuristic packer, fewer boxes can fit worse.
-                if new and all(map(decoder.fits, new)):
+                # The estimate counts every truck in the group, but the order may fit in fewer. With a distance
+                # table that breaks the triangle inequality an insertion can cost less than nothing, so the
+                # estimate can promise a gain that isn't there; check the real distance (stage 5c).
+                if (new and decoder.distance(new) < decoder.distance(routes) - 1e-9
+                        and all(map(decoder.fits, new))):
                     routes, improved = new, True
                     break
     return routes
