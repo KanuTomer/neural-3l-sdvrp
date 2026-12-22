@@ -21,6 +21,15 @@ With --check compiled there is no stand-in: the packer itself, as compiled code,
 
 With --split the model may split orders (stage 3); --orders large gives every customer 10-18 boxes.
 
+Stage 5d: --rules gives the problems weights, fragile boxes and the loading rules, and sends orders too
+big for one truck out as direct trips first; the model then learns on what is left. It needs --check
+compiled (the stand-in networks don't know the rules). --orders mixed makes problems shaped like the
+published ones. --fit chooses the fit helper whose guesses the model reads (e.g. results/fit_mlp_rules.npz).
+--max-boxes leaves out problems with more boxes than that: the packer takes most of the time, and far more of it
+on big problems. --no-baselines skips the classical methods' scores, which are slow on big problems.
+With --goal trucks, the tries of one problem differ far more in trucks than in distance, so the model hardly hears about
+distance; --distance-weight makes distance count more while learning. The scores and the saved model stay trucks first.
+
 Example:
     python scripts/train_route_model.py --minutes 5 --out results/route_R20_short.pt
     python scripts/train_route_model.py --minutes 10 --orders large --split --check compiled --batch 128 --out results/route_L20_split.pt
@@ -44,25 +53,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from routing3l.compiled_check import CompiledCheck, SplitCompiledCheck  # noqa: E402
 from routing3l.heuristics import METHODS, MOVE_METHODS, run_heuristic  # noqa: E402
-from routing3l.instances import GRID, generate_instance  # noqa: E402
-from routing3l.route_model import RouteNet, build_routes  # noqa: E402
+from routing3l.instances import GRID, Instance, generate_instance, make_realistic  # noqa: E402
+from routing3l.solution import direct_trips  # noqa: E402
+from routing3l.route_model import GOALS, RouteNet, build_routes, plan_cost  # noqa: E402
 from routing3l.simulator import (  # noqa: E402
     FitNetCheck, InstanceBatch, MLPCheck, PackerCheck, SplitMLPCheck, SplitPackerCheck)
 
 TRAIN_SEED, DEV_SEED = 10_000_000, 2_000_000
+NEXT_TRY = 100_000_000  # added to a seed whose problem is too big; keeps training and development seeds apart
 CHECKS = {"mlp": MLPCheck, "fitnet": FitNetCheck, "packer": PackerCheck, "compiled": CompiledCheck}
 SPLIT_CHECKS = {"mlp": SplitMLPCheck, "packer": SplitPackerCheck, "compiled": SplitCompiledCheck}
 
 
+def make_problem(seed: int, customers: int, orders: str, rules: bool, max_boxes: int | None = None) -> dict:
+    """One training or development problem. With rules: what is left after the direct trips.
+    With max_boxes: problems with more boxes (counted before the direct trips) are drawn again."""
+    data = generate_instance(customers, seed, orders=orders)
+    tries = 1
+    while max_boxes and len(data["boxes"]) > max_boxes:
+        if tries == 1000:
+            raise ValueError(f"No problem with at most {max_boxes} boxes in {tries} tries; raise --max-boxes")
+        data = generate_instance(customers, seed + tries * NEXT_TRY, orders=orders)
+        tries += 1
+    return direct_trips(Instance(make_realistic(data)))[1] if rules else data
+
+
 @torch.no_grad()
-def evaluate(model: RouteNet, batch: InstanceBatch, check, fit: MLPCheck) -> dict[str, float]:
-    """Greedy solutions from every start. one: average over starts; best: shortest of the N."""
+def evaluate(model: RouteNet, batch: InstanceBatch, check, fit: MLPCheck, goal: str = "distance") -> dict[str, float]:
+    """Greedy solutions from every start. one: average distance over starts; best: the distance and trucks
+    of the best of the N by the goal; cost: that plan's cost (with goal "distance", the same as best)."""
     model.eval()
     sim, _ = build_routes(model, batch, check, fit, greedy=True)
     model.train()
-    best = sim.distance.min(1)
-    return {"one": sim.distance.mean().item(), "best": best.values.mean().item(),
-            "trucks": sim.trucks.gather(1, best.indices[:, None]).double().mean().item()}
+    best = plan_cost(sim, goal).min(1)
+    return {"one": sim.distance.mean().item(), "best": sim.distance.gather(1, best.indices[:, None]).mean().item(),
+            "trucks": sim.trucks.gather(1, best.indices[:, None]).double().mean().item(),
+            "cost": best.values.mean().item()}
 
 
 def main() -> None:
@@ -72,7 +98,15 @@ def main() -> None:
     ap.add_argument("--eval-minutes", type=float, default=1)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=3e-4)
-    ap.add_argument("--orders", choices=("normal", "large"), default="normal")
+    ap.add_argument("--orders", choices=("normal", "large", "mixed"), default="normal")
+    ap.add_argument("--rules", action="store_true", help="loading rules and direct trips (stage 5d); needs --check compiled")
+    ap.add_argument("--max-boxes", type=int, help="leave out problems with more boxes than this")
+    ap.add_argument("--no-baselines", action="store_true", help="don't score the classical methods first")
+    ap.add_argument("--fit", type=Path, default=Path("results/fit_mlp.npz"), help="the fit helper the model reads")
+    ap.add_argument("--goal", choices=GOALS, default="distance",
+                    help="what the model learns to lower: distance (stages 2-4) or trucks, then distance (stage 5d)")
+    ap.add_argument("--distance-weight", type=float, default=1.0,
+                    help="with --goal trucks: how many times distance counts in the training cost")
     ap.add_argument("--split", action="store_true", help="let trucks take part of an order (not with --check fitnet)")
     ap.add_argument("--check", choices=CHECKS, default="fitnet")
     ap.add_argument("--tau", type=float, default=0.5, help="the stand-in says 'fits' from this probability up")
@@ -87,25 +121,32 @@ def main() -> None:
     checks = SPLIT_CHECKS if a.split else CHECKS
     if a.check not in checks:
         ap.error(f"--split works with --check {' or '.join(checks)}")
+    if a.rules and a.check != "compiled":
+        ap.error("--rules needs --check compiled: only the packer knows the loading rules")
+    if a.distance_weight != 1 and a.goal != "trucks":
+        ap.error("--distance-weight needs --goal trucks")
     torch.manual_seed(a.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = RouteNet(split=a.split).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     if a.init:
         model.start_from(torch.load(a.init, map_location=device, weights_only=True)["state_dict"])
-    fit = MLPCheck(device=device)
+    fit = MLPCheck(a.fit, device=device)
     last = a.out.with_suffix(".last.pt")
     print(f"{device}; {sum(p.numel() for p in model.parameters()):,} parameters; {a.customers} customers, {a.orders} orders, "
           f"{'splitting' if a.split else 'whole orders'}; "
-          f"batch {a.batch} x {a.customers} tries; loading check {a.check}, tau {a.tau}")
+          f"batch {a.batch} x {a.customers} tries; loading check {a.check}, tau {a.tau}; "
+          f"{'loading rules, ' if a.rules else ''}{f'at most {a.max_boxes} boxes, ' if a.max_boxes else ''}fit helper {a.fit}; goal {a.goal}, "
+          f"distance weight {a.distance_weight:g}")
 
     with ProcessPoolExecutor(a.workers) as pool:
         real = a.check in ("packer", "compiled")
         check = (checks[a.check](tau=a.tau, device=device) if not real else
                  checks["packer"](pool) if a.check == "packer" else checks["compiled"]())
-        dev_data = [generate_instance(a.customers, DEV_SEED + i, orders=a.orders) for i in range(a.dev)]
+        make = partial(make_problem, customers=a.customers, orders=a.orders, rules=a.rules, max_boxes=a.max_boxes)
+        dev_data = list(pool.map(make, range(DEV_SEED, DEV_SEED + a.dev), chunksize=4))
         dev = InstanceBatch(dev_data, device)
-        for m in [*METHODS, *(MOVE_METHODS if a.split else ())]:
+        for m in [] if a.no_baselines else [*METHODS, *(MOVE_METHODS if a.split else ())]:
             rows = list(pool.map(run_heuristic, dev_data, [m] * a.dev, chunksize=4))
             print(f"  development, {m:<18} {np.mean([r['total_distance'] for r in rows]):7.0f}, "
                   f"{np.mean([r['trucks'] for r in rows]):.2f} trucks")
@@ -122,13 +163,13 @@ def main() -> None:
             nonlocal best
             minutes = spent / 60
             t = time.perf_counter()
-            guess = evaluate(model, dev, check, fit)
-            packer = guess if real else evaluate(model, dev, checks["packer"](pool), fit)
+            guess = evaluate(model, dev, check, fit, a.goal)
+            packer = guess if real else evaluate(model, dev, checks["packer"](pool), fit, a.goal)
             history.append({"step": step, "minutes": minutes, "stand_in": guess, "packer": packer})
             mark = ""
-            if packer["best"] < best:
-                best, mark = packer["best"], " *"
-                torch.save({"config": model.config, "state_dict": model.state_dict(), "customers": a.customers,
+            if packer["cost"] < best:
+                best, mark = packer["cost"], " *"
+                torch.save({"config": model.config, "state_dict": model.state_dict(), "customers": a.customers, "goal": a.goal,
                             "step": step, "args": {k: str(v) for k, v in vars(a).items()}}, a.out)
             torch.save({"state_dict": model.state_dict(), "optimizer": opt.state_dict(), "history": history, "best": best,
                         "step": step, "spent": spent}, last)
@@ -139,7 +180,6 @@ def main() -> None:
 
         def order_problems(step: int):
             first = TRAIN_SEED + step * a.batch
-            make = partial(generate_instance, a.customers, orders=a.orders)
             return pool.map(make, range(first, first + a.batch), chunksize=8)
 
         if step == 0:
@@ -150,8 +190,11 @@ def main() -> None:
             t = time.perf_counter()
             batch, upcoming = InstanceBatch(list(upcoming), device), order_problems(step + 1)
             sim, logp = build_routes(model, batch, check, fit, greedy=False)
-            dist = (sim.distance / GRID).float()
-            advantage = dist - dist.mean(1, keepdim=True)  # below zero = shorter than this problem's average
+            if a.goal == "distance":
+                cost = (sim.distance / GRID).float()
+            else:
+                cost = plan_cost(sim, a.goal, a.distance_weight).float()
+            advantage = cost - cost.mean(1, keepdim=True)  # below zero = better than this problem's average
             loss = (advantage / (advantage.std() + 1e-6) * logp).mean()
             part = min(spent / (a.minutes * 60), 1.0)
             for group in opt.param_groups:

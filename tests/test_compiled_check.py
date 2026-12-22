@@ -9,8 +9,8 @@ from routing3l.solution import direct_trips
 from routing3l.simulator import InstanceBatch, PackerCheck, RouteSimulator, SplitPackerCheck, SplitSimulator
 
 
-@pytest.mark.parametrize("rules", [False, True])
-@pytest.mark.parametrize("orders", ["large", "normal"])
+@pytest.mark.parametrize("orders, rules", [("large", False), ("normal", False), ("large", True), ("normal", True),
+                                           ("mixed", True)])  # mixed: many identical boxes (stage 5d)
 @pytest.mark.parametrize("split", [True, False])
 def test_same_routes_and_boxes_as_the_original_packer(orders, split, rules):
     data = [generate_instance(15, 5_300_500 + i, orders=orders) for i in range(4)]

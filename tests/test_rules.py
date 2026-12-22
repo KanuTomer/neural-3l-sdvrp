@@ -135,3 +135,36 @@ def test_orders_too_big_for_one_truck_go_out_in_full_trucks_first():
     # Without rules nothing changes.
     plain = generate_instance(20, 5_300_500, orders="large")
     assert direct_trips(Instance(plain)) == ([], plain)
+
+
+def test_fragile_box_never_slides_under_a_sturdy_one():
+    # Stage 5d: a fragile box was placed into a gap under a box that wasn't fragile. Found on a mixed
+    # problem (dev seed 2,000,000, 10 customers, route [2, 10]); both packers must now refuse it.
+    from routing3l.compiled_packer import pack_route_compiled
+    from routing3l.instances import Instance, generate_instance, make_realistic
+    from routing3l.solution import direct_trips, route_stops
+
+    inst = Instance(direct_trips(Instance(make_realistic(generate_instance(10, 2_000_000, orders="mixed"))))[1])
+    stops = route_stops(inst, [2, 10])
+    boxes = [b for s in stops for b in s]
+    res = pack_route(inst.container, stops, inst.rules)
+    assert res is not None and res.get("feasible")
+    assert validate_rules(res["placements"], inst.container, inst.rules, boxes) == []
+    rows = [[p[k] for k in ("x", "y", "z", "l", "w", "h", "stop")] for p in res["placements"]]
+    assert pack_route_compiled(inst.container, stops, inst.rules).tolist() == rows
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_compiled_packer_matches_on_many_identical_boxes(seed):
+    # Stage 5d: the compiled packer remembers which spots are closed to a kind of box; the answers must not change.
+    from routing3l.compiled_packer import pack_route_compiled
+    from routing3l.instances import Instance, generate_instance, make_realistic
+    from routing3l.solution import direct_trips, route_stops
+
+    inst = Instance(direct_trips(Instance(make_realistic(generate_instance(12, 5_920_000 + seed, orders="mixed"))))[1])
+    for route in ([1], [2, 3], [4, 5, 6], [12, 7, 9], [8, 10, 11, 1]):
+        stops = route_stops(inst, route)
+        res, fast = pack_route(inst.container, stops, inst.rules), pack_route_compiled(inst.container, stops, inst.rules)
+        assert res["feasible"] == (fast is not None)
+        if fast is not None:
+            assert fast.tolist() == [[p[k] for k in ("x", "y", "z", "l", "w", "h", "stop")] for p in res["placements"]]

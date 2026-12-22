@@ -78,7 +78,7 @@ class RouteNet(nn.Module):
 
     def encode(self, batch: InstanceBatch) -> "Encoded":
         xy = batch.xy / GRID
-        dist = torch.cdist(xy, xy)
+        dist = torch.cdist(xy, xy) if batch.dist is None else (batch.dist / GRID).float()  # table (stage 5d)
         customers = torch.cat([xy[:, 1:], dist[:, 1:, :1], batch.totals[:, 1:]], -1)
         h = self.encoder(torch.cat([self.depot_in(xy[:, :1]), self.customer_in(customers)], 1))
         k, v, pointer = self.keys(h).chunk(3, -1)
@@ -143,3 +143,30 @@ def build_routes(model: RouteNet, batch: InstanceBatch, check: LoadCheck, fit: M
         with torch.no_grad():
             sim.step(action)
     return sim, total
+
+
+# --- goals (stage 5d) ------------------------------------------------------------------------------
+
+GOALS = ("distance", "trucks")
+
+
+def round_trips(batch: InstanceBatch) -> torch.Tensor:
+    """[B]: each problem's distance if every customer had a truck of its own. With straight lines (or any
+    table that keeps the triangle inequality) no plan is longer, so distance / round_trips is below 1."""
+    if batch.dist is not None:
+        home = batch.dist[:, 0, 1:]
+    else:
+        home = (batch.xy[:, 1:].double() - batch.xy[:, :1].double()).norm(dim=-1)
+    return 2 * home.sum(-1)
+
+
+def plan_cost(sim: RouteSimulator, goal: str = "distance", distance_weight: float = 1.0) -> torch.Tensor:
+    """[B, K]: the cost of every rollout's plan, lower is better. "distance": its length, as in stages 2-4.
+    "trucks": its trucks plus its length as a share of round_trips, so one truck fewer always counts for
+    more than any distance (the published goal: fewest trucks, then distance). A distance_weight above 1
+    counts the share that many times, for training only: a big detour can then outweigh a truck."""
+    if goal == "distance":
+        return sim.distance
+    if goal == "trucks":
+        return sim.trucks.double() + distance_weight * sim.distance / round_trips(sim.batch)[:, None]
+    raise ValueError(f"Unknown goal {goal!r}; choose from {', '.join(GOALS)}")

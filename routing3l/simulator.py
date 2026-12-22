@@ -35,7 +35,7 @@ import torch.nn.functional as F
 
 from routing3l.fit_mlp import running_features
 from routing3l.fit_model import FitNet
-from routing3l.instances import BOXES_PER_CUSTOMER, Instance
+from routing3l.instances import BOXES_PER_CUSTOMER, GRID, Instance
 from routing3l.packer import Rules, pack_route
 from routing3l.predict_decoder import VOL_CAP, MLPPredictor
 from routing3l.solution import Stop, route_stops
@@ -61,17 +61,26 @@ class InstanceBatch:
         self.device = torch.device(device)
         self.B, self.N = len(instances), len(self.instances[0].customer_ids)
         xy = np.zeros((self.B, self.N + 1, 2), dtype=np.float32)
+        # Stage 5d: each problem's own truck, sides sorted largest-first, for the box features.
+        self.truck = np.array([sorted((i.container[k] for k in "LWH"), reverse=True) for i in self.instances],
+                              dtype=np.float32)
+        tables = any(i.table is not None for i in self.instances)
+        dist = np.zeros((self.B, self.N + 1, self.N + 1)) if tables else None
         slots = max([BOXES_PER_CUSTOMER[1]] + [len(own) for inst in self.instances for own in inst.boxes.values()])
         boxes = np.zeros((self.B, self.N + 1, slots, 3), dtype=np.int16)
         for b, inst in enumerate(self.instances):
             if inst.customer_ids != list(range(1, self.N + 1)):
                 raise ValueError("every instance in a batch needs customers numbered 1..N, with the same N")
             xy[b] = [inst.depot_xy] + [inst.xy[c] for c in inst.customer_ids]
+            if dist is not None:
+                xy[b], dist[b] = _map(inst, xy[b])
             for c in inst.customer_ids:
                 for j, box in enumerate(inst.boxes[c]):  # mm, rounded as in the fit predictors' training data
                     boxes[b, c, j] = [round(box[k]) for k in ("length", "width", "height")]
-        totals = running_features(boxes)[:, :, -1]  # each customer's own totals, [B, N+1, 14]
+        totals = running_features(boxes, self.truck[:, None, None])[:, :, -1]  # each customer's own totals, [B, N+1, 14]
         self.xy = torch.as_tensor(xy, device=self.device)
+        # Distances between sites in map units, or None: then they are straight lines between xy.
+        self.dist = None if dist is None else torch.as_tensor(dist, device=self.device)
         self.boxes = torch.as_tensor(boxes, device=self.device)
         self.nbox = (self.boxes[..., 0] > 0).sum(-1)
         self.totals = torch.as_tensor(totals, device=self.device)
@@ -88,8 +97,25 @@ class InstanceBatch:
                 volume[b, c, : len(inst.boxes[c])] = [x["length"] * x["width"] * x["height"] for x in inst.boxes[c]]
         self.slot = np.argsort(-volume, axis=-1, kind="stable")  # [B, N+1, S]: which box is the j-th largest
         dims = np.take_along_axis(self.boxes.cpu().numpy(), self.slot[..., None], axis=2)
-        self.box_totals = torch.as_tensor(running_features(dims[..., None, :])[..., 0, :], device=self.device)
+        self.box_totals = torch.as_tensor(running_features(dims[..., None, :], self.truck[:, None, None, None])[..., 0, :],
+                                          device=self.device)
         self.has_box = torch.as_tensor(dims[..., 0] > 0, device=self.device)
+
+
+def _map(inst: Instance, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Positions and distances of one problem, on the same 0..GRID map as generated problems.
+
+    A problem with a distance table (published problems) has positions recovered from it by MDS, in
+    the table's units. They are shifted to start at 0 and scaled so the larger side spans GRID, and
+    the table is scaled by the same factor. A problem without a table gets straight-line distances.
+    """
+    sites = [0] + inst.customer_ids
+    if inst.table is None:
+        return xy, np.hypot(*(xy[:, None] - xy[None, :]).transpose(2, 0, 1)).astype(np.float64)
+    lo = xy.min(0)
+    scale = GRID / max(float((xy.max(0) - lo).max()), 1e-9)
+    table = np.asarray(inst.table, dtype=np.float64)[np.ix_(sites, sites)]
+    return ((xy - lo) * scale).astype(np.float32), table * scale
 
 
 class RouteSimulator:
@@ -120,6 +146,8 @@ class RouteSimulator:
         return ok
 
     def _leg(self, start: torch.Tensor, end: torch.Tensor) -> torch.Tensor:
+        if self.batch.dist is not None:  # a distance table (stage 5d)
+            return self.batch.dist[self._b, start, end]
         a, b = self.batch.xy[self._b, start].double(), self.batch.xy[self._b, end].double()
         return (a - b).norm(dim=-1)
 

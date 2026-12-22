@@ -21,9 +21,13 @@ import numpy as np
 FIT_MS, NOFIT_MS = 0.65, 2.4
 
 
-def load_split(split: str, data_dir: Path = Path("data")) -> dict[str, np.ndarray]:
-    with np.load(data_dir / f"fit_{split}.npz") as f:
-        return {k: f[k] for k in f.files}
+def load_split(split: str, data_dir: Path = Path("data"), tags: tuple[str, ...] = ("",)) -> dict[str, np.ndarray]:
+    """One split of the fit dataset; with several tags (e.g. "_rules_normal", "_rules_large"), their rows joined."""
+    parts = []
+    for tag in tags:
+        with np.load(data_dir / f"fit_{split}{tag}.npz") as f:
+            parts.append({k: f[k] for k in f.files})
+    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
 def classification(p: np.ndarray, label: np.ndarray, offset: np.ndarray) -> dict[str, float]:
