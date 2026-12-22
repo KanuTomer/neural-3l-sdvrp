@@ -1,6 +1,6 @@
-# Stage 5 report: realistic loading and the published benchmark (in progress: 5a to 5c)
+# Stage 5 report: realistic loading and the published benchmark (in progress: 5a to 5d)
 
-**Short answer so far: the published problem is much harder than ours in five ways, and our network cannot take its problems without changes.** The rules below come from Bortfeldt and Yi's working paper, which appeared in EJOR 282(2), 2020. This part changed no code.
+**Short answer so far: the published problem is much harder than ours in five ways, and our network could not take its problems without changes.** Those changes are in 5b to 5d. The rules below come from Bortfeldt and Yi's working paper, which appeared in EJOR 282(2), 2020. Part 5a changed no code.
 
 ## 5a. The published problem
 
@@ -143,7 +143,7 @@ These use the extreme-point packer and the same pipeline as the demo: the method
   - **Large orders:** the network uses fewer trucks in 35 problems and more in 9, with 2.3% less distance (sd 4.4%).
   - **Normal orders, 20 customers:** fewer trucks in 9, more in 20.
   - **Normal orders, 50 customers:** fewer trucks in 8, more in 39, with 1.7% more distance (sd 3.6%).
-- **Why the network loses on normal orders:** it was trained without the rules; only its loading check knows them. Retraining it under the rules is stage 5d.
+- **Why the network loses on normal orders:** it was trained without the rules; only its loading check knows them. Stage 5d looks at this again.
 - **The proposed GA** (200 generations, as in the demo) is the only method that aims for fewest trucks first. With the rules and splitting, it has the fewest trucks in every set:
 
   | Problems | GA trucks | Distance |
@@ -269,3 +269,104 @@ Savings with splitting, through `solve()`, on the three smallest Shanghai instan
 ### Checks
 - All tests pass, 259 in total: 17 are new, for the reader, the distance table and both fixes. The 8 that need the real data are skipped without it.
 - Generated problems are unchanged: re-solving the 1,200 saved network and savings answers, after both fixes, gives the same results (1,200 of 1,200, largest difference 0).
+
+## 5d. The network under the rules
+
+**Short answer: with the rules on and splitting allowed, the network now uses fewer trucks than savings on average in all three test sets. The proposed GA still uses fewer on normal orders. The gain came from choosing among the network's plans more sensibly, not from training: two 30-minute training runs did not beat the old network.**
+
+### What was built
+- **Any truck and any distance table.** The network used to assume one truck size and straight-line distances. Box sizes are now measured against each problem's own truck, and distances come from the problem's table when it has one. Problems without a table give exactly the same answers as before.
+- **Fewest trucks first.** The network makes one plan from every starting customer. It used to keep the shortest. When a problem asks for fewest trucks, it now keeps the plan with the fewest trucks, then the shortest of those.
+- **Always the network that can split.** Of the saved networks used here, only `route_L20_split_1h` can split an order between trucks. With the rules on, trucks are only 29 to 43% full, and part of an order can use some of that space. So with trucks first and splitting allowed, every problem uses that network, even though it was trained on large orders. This was chosen on new problems, not on the test sets.
+- **A faster packer.** Two changes make the loading check about 4 times faster on training problems:
+  - it remembers where a kind of box can never go, and skips repeated loading orders. This never changes a placement;
+  - when splitting an order, once a box is refused, its identical copies are not tried again. This *can* change an answer. It changed none of the test-set answers re-run (1,200 with the rules off, 1,200 from the network and savings with them on, and a sample of 36 from the GA), but on by_02 savings went from 1,029.6 to 1,024.0 with the same 15 trucks. The table in 5c shows the older number.
+- **Training options:** the rules, orders shaped like the published ones (a few box sizes, many copies), the trucks-first goal, a weight for distance, and a limit on boxes per problem.
+- **A bug from 5b, fixed.** The packer could slide a fragile box into a gap *under* a sturdy box already in place, which breaks rule C5. A test now covers it. Re-solving the 1,200 network and savings answers with the rules on gave the same results.
+
+### Results on the test sets
+Rules on, 100 problems per set, the same pipeline as 5b. The savings and GA rows are the 5b ones. "±" is a 95% interval of the difference, problem by problem.
+
+**With splitting** (mean trucks / distance):
+
+| Problems | Network in 5b | Network now | Savings | Proposed GA |
+|---|---|---|---|---|
+| 20 customers, large orders | 11.57 / 14,942 | 11.47 / 15,085 | 11.85 / 15,325 | 11.43 / 14,843 |
+| 20 customers, normal orders | 3.30 / 5,790 | 3.10 / 5,905 | 3.19 / 5,790 | 2.91 / 6,037 |
+| 50 customers, normal orders | 7.33 / 11,241 | 6.87 / 11,364 | 7.00 / 11,048 | 6.64 / 12,400 |
+
+| Problems | Against savings: trucks | Distance | Better / worse | Against the GA: trucks | Distance | Better / worse |
+|---|---|---|---|---|---|---|
+| 20 customers, large orders | −0.38 ± 0.12 | −1.3 ± 1.0% | 67 / 33 | +0.04 ± 0.11 | +1.8 ± 1.0% | 44 / 56 |
+| 20 customers, normal orders | −0.09 ± 0.08 | +2.3 ± 1.4% | 45 / 54 | +0.19 ± 0.08 | −1.8 ± 1.6% | 43 / 54 |
+| 50 customers, normal orders | −0.13 ± 0.11 | +3.0 ± 1.1% | 44 / 56 | +0.23 ± 0.11 | −8.2 ± 1.3% | 64 / 36 |
+
+"Better / worse" compares each problem by trucks first, then distance; the rest are the same answer.
+
+- **Large orders:** the network beats savings on both trucks and distance. Against the GA, trucks are level and its routes are 1.8% longer.
+- **Normal orders against savings: a mixed result.** At 50 customers the network uses fewer trucks in 24 problems and more in 11, so its average is lower. But the trucks tie in the other 65, and there savings has the shorter route in 45. At 20 customers it is the same story: 14 fewer, 5 more, 81 ties, and savings is shorter in 49 of them. That is why savings wins slightly more problems.
+- **Normal orders against the GA:** the GA uses fewer trucks. At 50 customers it uses fewer in 31 problems and more in 8, but its routes are much longer: the network drives 8.2% less overall, and where trucks tie it is shorter in 56 of 61. That is how it wins 64 problems while using more trucks on average.
+
+**Without splitting,** only the choice of plan changed, and it barely helps:
+
+| Problems | Network in 5b | Network now | Savings | Proposed GA |
+|---|---|---|---|---|
+| 20 customers, large orders | 14.45 / 16,429 | 14.45 / 16,425 | 14.52 / 16,514 | 13.42 / 16,072 |
+| 20 customers, normal orders | 3.35 / 5,806 | 3.28 / 5,822 | 3.23 / 5,817 | 2.91 / 6,029 |
+| 50 customers, normal orders | 7.53 / 11,414 | 7.51 / 11,471 | 7.16 / 11,147 | 6.67 / 13,080 |
+
+Here the GA clearly uses the fewest trucks, and at 50 customers the network needs 0.35 ± 0.13 more than savings.
+
+### Training that did not help
+**The limit is the packer, not the network.** One 50-customer problem with published-like orders can hold thousands of boxes, and training packs trucks for 50 plans of it at every step. A full-size step was estimated at over 8 minutes before the speed-up. So the trials used problems of at most 400 boxes, 16 at a time.
+
+Both runs started from `route_L20_split_1h` and trained for 30 minutes with the rules, splitting and trucks first. In the second, distance counted 10 times as much. This table uses 64 new problems of each kind and shows results after the clean-up:
+
+| Problems | Savings | Old network, fewest-trucks plan | Trained | Trained, distance × 10 |
+|---|---|---|---|---|
+| 50 customers, published-like orders | 9.08 / 13,061 | 8.94 / 13,440 | 8.98 / 13,955 | 9.11 / 13,603 |
+| 50 customers, normal orders | 6.91 / 10,946 | 6.72 / 11,439 | 6.80 / 11,623 | 6.75 / 11,312 |
+| 20 customers, large orders | 11.22 / 14,742 | 10.98 / 14,512 | 10.72 / 15,448 | 10.70 / 15,441 |
+
+- On its own, the first trained network did use fewer trucks on the published-like problems (−0.31 ± 0.13), but its routes were longer. After the clean-up, which every method gets, that gain was gone.
+- Only on large orders do the trained networks save trucks (about 0.3), for 7% more distance. Neither is used.
+- **These runs were short:** 262 and 145 steps, against 8,257 for the original 50-customer network. They show that a short run doesn't help, not that training can't.
+- The second run was also slower per step, for a reason I didn't find, so the two aren't a clean comparison.
+- **The fit helper** (a tiny network that guesses whether boxes fit) was retrained on loads that follow the rules. On normal orders its accuracy rose from 55.8% to 91.9%. On the published loads it is about as good as the old one (81.8% against 81.4% on Shanghai, 96.3% against 97.3% on B-Y). Only training uses it.
+
+### Time on the published problems
+This is a cost check for stage 6, not a benchmark: 11 of the 35 problems, the network with splitting on the processor (`scripts/time_published.py`; rows in `results/published_time.jsonl`). Compiling is not counted.
+
+| Instance | Customers | Boxes | Network | Clean-up | Final check | Total |
+|---|---|---|---|---|---|---|
+| Sha01, Sha04, Sha08 | 5–18 | 204–303 | up to 0.4 s | up to 0.2 s | up to 0.9 s | 0.3–1.2 s |
+| Sha10 | 31 | 590 | 2.1 s | 0.2 s | 1.2 s | 3.5 s |
+| Sha11 | 46 | 1,549 | 4.7 s | 34.6 s | 3.4 s | 43 s |
+| Sha13 | 64 | 1,494 | 8.7 s | 4.2 s | 5.0 s | 18 s |
+| by_02 (range of 4 runs) | 50 | 1,295 | 3.0–5.4 s | 2.2–5.4 s | 2.9–7.7 s | 8–17 s |
+| by_01 | 50 | 3,535 | 21.6 s | 44.4 s | 5.7 s | 72 s |
+| by_06 | 75 | 2,135 | 6.9 s | 4.6 s | 4.8 s | 16 s |
+| by_10 | 100 | 2,854 | 44.2 s | 25.9 s | 11.8 s | 82 s |
+| by_18 | 199 | 5,790 | 132.7 s | 72.3 s | 14.8 s | 220 s |
+
+- **It works at every size tried,** up to 199 customers, with no truck breaking a rule in our checker. The largest problem, by_17 with 14,230 boxes, was not run.
+- **These times are rough.** The same work on this laptop varied by up to 3 times between runs, for a reason I didn't find. For by_10, the clean-up took 25.9 s in one run and 9.1 s in another, and an earlier run did not finish in 2 minutes.
+- **A graphics card doesn't clearly help.** In three alternating runs on by_02, the network took 3.0–5.4 s on the processor and 3.0–4.6 s on the graphics card. Most of the work is packing, which runs on the processor either way.
+- **Memory** is not a limit for solving (0.03 GB on the graphics card at 100 customers). For *training* it is: the 6 GB card holds 8 problems of 100 customers at a time, or 2 of 200.
+
+### Results that look too good
+On four of these 11 problems the network uses **fewer trucks than the best published result**:
+
+| Instance | Network: trucks / distance | Published best |
+|---|---|---|
+| Sha08 | 7 / 338.8 | 8 / 352.7 |
+| by_01 | 36 / 1,995.3 | 37 / 2,081.6 |
+| by_10 | 33 / 2,124.0 | 34 / 2,077.3 |
+| by_18 | 61 / 3,665.4 | 65 / 3,647.1 |
+
+**This is not a claim that the network beats the published method.** It was never trained on such problems, and plain savings also looked too good on two instances in 5c. The likelier explanation is that our problem is easier than theirs somewhere: a looser reading of a rule, or freer splitting. Our checker can't show this, because it tests the rules as *we* read them. Settling it is the first job of stage 6, before any comparison. On the other seven, the network ties on trucks in five (Sha01, Sha04, Sha11, Sha13, by_06) and needs one more in two (Sha10, by_02).
+
+### Checks
+- All 277 tests pass.
+- With the rules off, all 1,200 saved network and savings answers come out the same.
+- With the rules on, the 600 savings answers and a sample of 36 GA answers (12 per set) come out the same, so the 5b rows are still a fair comparison. The network's 600 new answers are in `results/test_rules_5d.jsonl`.

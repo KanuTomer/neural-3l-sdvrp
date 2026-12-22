@@ -15,6 +15,11 @@ the same command again continues where it stopped.
     python scripts/run_rules_test.py --methods network savings --workers 6
     python scripts/run_rules_test.py --methods proposed --gens 200 --workers 8 # long: ask first
     python scripts/run_rules_test.py --report-only
+
+Stage 5d changed how the network's plan is picked when trucks come first. Its new answers (rules on only) go
+to results/test_rules_5d.jsonl and are compared, problem by problem, with the 5b rows of every method:
+
+    python scripts/run_rules_test.py --stage-5d --workers 7
 """
 from __future__ import annotations
 
@@ -51,10 +56,10 @@ def _key(r: dict) -> tuple:
     return r["set"], r["index"], r["method"], r["split"], r["rules"], r["gens"]
 
 
-def run(out: Path, methods: list[str], gens: int, count: int, workers: int) -> None:
+def run(out: Path, methods: list[str], gens: int, count: int, workers: int, with_rules: tuple = (False, True)) -> None:
     done = {_key(json.loads(line)) for line in out.open(encoding="utf-8")} if out.exists() else set()
     jobs = [(s, i, m, split, rules, gens if m == "proposed" else None)
-            for s in SETS for i in range(count) for m in methods for split in (True, False) for rules in (False, True)]
+            for s in SETS for i in range(count) for m in methods for split in (True, False) for rules in with_rules]
     jobs = [j for j in jobs if j not in done]
     print(f"{len(jobs)} runs to do, {len(done)} already saved")
     with ProcessPoolExecutor(workers) as pool, out.open("a", encoding="utf-8") as f:
@@ -93,6 +98,31 @@ def report(out: Path) -> None:
                   f"more in {more}; distance {mean(gap):+.1%} (sd {stdev(gap):.1%})")
 
 
+def compare_5d(new: Path, old: Path) -> None:
+    """The network now minus each 5b method, mean +- 95% interval over the same problems, rules on."""
+    def read(path: Path) -> dict:
+        rows = [json.loads(line) for line in path.open(encoding="utf-8")]
+        return {(r["set"], r["split"], r["method"], r["index"]): r for r in rows if r["rules"]}
+
+    def ci(x: list[float]) -> str:
+        return f"{mean(x):+.2f} +- {1.96 * stdev(x) / len(x) ** 0.5:.2f}"
+
+    now, before = read(new), read(old)
+    for split in (True, False):
+        for s in SETS:
+            mine = [now[s, split, "network", i] for i in range(100)]
+            print(f"{s} split={split}: network now {mean(r['trucks'] for r in mine):.2f} trucks, "
+                  f"{mean(r['total_distance'] for r in mine):.0f}")
+            for m in ("network", "savings", "proposed"):
+                other = [before.get((s, split, m, i)) for i in range(100)]
+                if None in other:
+                    continue
+                pairs = [((a["trucks"], a["total_distance"]), (b["trucks"], b["total_distance"])) for a, b in zip(mine, other)]
+                print(f"    minus 5b {m:8} {mean(b[0] for _, b in pairs):5.2f}/{mean(b[1] for _, b in pairs):.0f}: "
+                      f"trucks {ci([a[0] - b[0] for a, b in pairs])}, distance {ci([100 * (a[1] / b[1] - 1) for a, b in pairs])}%, "
+                      f"better in {sum(a < b for a, b in pairs)}, worse in {sum(a > b for a, b in pairs)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--methods", nargs="+", default=["network", "savings"], choices=["network", "savings", "proposed"])
@@ -100,7 +130,13 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--trial", action="store_true", help="2 problems per set, written to a separate file")
     parser.add_argument("--report-only", action="store_true")
+    parser.add_argument("--stage-5d", action="store_true", help="the network's new answers, compared with the 5b rows")
     args = parser.parse_args()
+    if args.stage_5d:
+        out, old = ROOT / "results" / "test_rules_5d.jsonl", ROOT / "results" / "test_rules.jsonl"
+        if not args.report_only:
+            run(out, ["network"], args.gens, 100, args.workers, (True,))
+        return compare_5d(out, old)
     out = ROOT / "results" / ("test_rules_trial.jsonl" if args.trial else "test_rules.jsonl")
     if not args.report_only:
         run(out, args.methods, args.gens, 2 if args.trial else 100, args.workers)
