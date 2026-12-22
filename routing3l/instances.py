@@ -12,11 +12,14 @@ Two kinds of order, with the same box sizes:
   normal  1-4 boxes per customer, about 4-5% of a truck (stages 1 and 2)
   large   10-18 boxes per customer, about a quarter of a truck (stage 3). Splitting an order
           between trucks hardly matters when orders are small; these are big enough for it to.
+  mixed   shaped like the published instances (stage 5d, see make_mixed): a few box sizes per
+          customer with many copies, and order sizes from a fraction of a percent to most of a truck.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from math import hypot
 import random
 from dataclasses import asdict
@@ -45,8 +48,47 @@ def _random_box(rng: random.Random, box_id: str, scale: float) -> dict[str, Any]
     }
 
 
+MIXED_BOX_SCALE = BOX_SCALE        # sizes as in the other kinds; copies of small sizes make the typical box smaller
+MIXED_SIZES = (1, 6)               # box sizes per customer
+MIXED_TYPICAL = (0.03, 0.40)       # a problem's typical order, as a share of the truck (log-uniform)
+MIXED_SPREAD = 1.0                 # each order varies around it: log-normal with this sigma
+MIXED_ORDER = (0.002, 0.8)         # an order is kept within these shares of the truck
+
+
+def make_mixed(num_customers: int, seed: int) -> dict[str, Any]:
+    """Problems shaped like Bortfeldt and Yi's (stage 5d), measured on their files: each customer orders
+    copies of a few box sizes, and order sizes vary widely (Shanghai 0.2% to 62% of a truck, median 7%;
+    B-Y 13% to 60%, median 36%). Each problem draws a typical order size; each customer's order varies
+    around it. An order may not fit one truck: use the loading rules, so solution.direct_trips sends its
+    surplus out first. The same arguments always give the same result."""
+    rng = random.Random(f"mixed/{seed}")
+    volume = CONTAINER["L"] * CONTAINER["W"] * CONTAINER["H"]
+    typical = math.exp(rng.uniform(*map(math.log, MIXED_TYPICAL)))
+    depot = {"customer_id": 0, "x": rng.randint(0, GRID), "y": rng.randint(0, GRID), "is_depot": True,
+             "assigned_boxes": []}
+    customers, boxes = [depot], []
+    for cid in range(1, num_customers + 1):
+        x, y = rng.randint(0, GRID), rng.randint(0, GRID)
+        share = min(max(typical * math.exp(rng.gauss(0.0, MIXED_SPREAD)), MIXED_ORDER[0]), MIXED_ORDER[1])
+        sizes = [_random_box(rng, "", MIXED_BOX_SCALE) for _ in range(rng.randint(*MIXED_SIZES))]
+        own, filled = [], 0.0
+        while not own or filled < share * volume:
+            size = rng.choice(sizes)
+            own.append({**size, "box_id": f"c{cid}_b{len(own)}"})
+            filled += size["length"] * size["width"] * size["height"]
+        boxes.extend(own)
+        customers.append({"customer_id": cid, "x": x, "y": y, "is_depot": False,
+                          "assigned_boxes": [b["box_id"] for b in own]})
+    return {"name": f"M{num_customers}_s{seed}", "num_customers": num_customers, "seed": seed,
+            "box_scale": MIXED_BOX_SCALE, "generator_version": GENERATOR_VERSION, "orders": "mixed",
+            "typical_order": typical, "container": dict(CONTAINER), "customers": customers, "boxes": boxes,
+            "resampled_customers": 0}
+
+
 def generate_instance(num_customers: int, seed: int, box_scale: float = BOX_SCALE, orders: str = "normal") -> dict[str, Any]:
     """Build one instance. The same arguments always give the same result."""
+    if orders == "mixed":
+        return make_mixed(num_customers, seed)
     prefix, boxes_per_customer = ORDERS[orders]
     rng = random.Random(seed)
     depot = {"customer_id": 0, "x": rng.randint(0, GRID), "y": rng.randint(0, GRID), "is_depot": True,

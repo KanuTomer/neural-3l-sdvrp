@@ -22,8 +22,15 @@ Output: data/fit_<split>.npz with
     offset int16  [N]                prefix length minus first-failure length (<0 before, 0 = first failure)
     seed   int32  [N]                instance seed
 
+With --rules (stage 5d) the problems get weights, fragile boxes and the loading rules
+(instances.make_realistic), orders too big for one truck first go out as direct trips, and every
+answer comes from the rules packer, stop by stop in visiting order (compiled_packer.fits_route).
+Loads over MAX_BOXES boxes are not asked; a truck that would pass that many counts as full.
+Output then goes to data/fit_<split>_rules_<orders>.npz.
+
 Example:
     python scripts/build_fit_dataset.py --workers 10
+    python scripts/build_fit_dataset.py --rules --orders large --customers 20 --workers 10
 """
 from __future__ import annotations
 
@@ -38,23 +45,34 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from routing3l.instances import Instance, generate_instance  # noqa: E402
+from routing3l.compiled_packer import fits_route  # noqa: E402
+from routing3l.instances import Instance, generate_instance, make_realistic  # noqa: E402
 from routing3l.packer import pack_best_of_4  # noqa: E402
-from routing3l.solution import route_boxes  # noqa: E402
+from routing3l.solution import direct_trips, route_boxes, route_stops  # noqa: E402
 
 MAX_BOXES = 96
 EXTRA_AFTER_FAIL = 8
 SPLITS = {"train": range(0, 800), "val": range(800, 900), "test": range(900, 1000)}
 
 
-def examples_for_instance(seed: int, customers: int, orders: int) -> list[tuple]:
-    inst = Instance(generate_instance(customers, seed))
+def examples_for_instance(seed: int, customers: int, orders: int, kind: str = "normal", rules: bool = False) -> list[tuple]:
+    data = generate_instance(customers, seed, orders=kind)
+    if rules:  # stage 5d: what is left after direct trips, so every customer fits an empty truck alone
+        data = direct_trips(Instance(make_realistic(data)))[1]
+    inst = Instance(data)
     rng = random.Random(seed)
     out = []
 
     def ask(route: list[int]) -> bool:
         boxes = route_boxes(inst, route)
-        fits = pack_best_of_4(inst.container, boxes)["feasible"]
+        if rules and len(boxes) > MAX_BOXES:
+            # Not asked: the dataset drops such rows anyway, and the rules packer is slow on long loads.
+            # A truck that reaches this many boxes counts as full (only with --rules, so the old data is unchanged).
+            return False
+        if rules:
+            fits = fits_route(inst.container, route_stops(inst, route), inst.rules)
+        else:
+            fits = pack_best_of_4(inst.container, boxes)["feasible"]
         dims = [(round(b["length"]), round(b["width"]), round(b["height"])) for b in boxes]
         out.append([dims, len(route), fits, None, seed])
         return fits
@@ -103,17 +121,22 @@ def main() -> None:
     p.add_argument("--limit", type=int, help="only the first N instances of each split (for testing)")
     p.add_argument("--workers", type=int, default=10)
     p.add_argument("--out-dir", type=Path, default=Path("data"))
+    p.add_argument("--rules", action="store_true", help="the loading rules and the rules packer (stage 5d)")
+    p.add_argument("--orders-kind", dest="kind", choices=("normal", "large", "mixed"), default="normal",
+                   help="the generator's order sizes")
     a = p.parse_args()
 
     with ProcessPoolExecutor(a.workers) as pool:
         for split, seeds in SPLITS.items():
             seeds = list(seeds)[: a.limit]
             t = time.perf_counter()
-            parts = pool.map(examples_for_instance, seeds, [a.customers] * len(seeds),
-                             [a.orders] * len(seeds), chunksize=4)
+            n = len(seeds)
+            parts = pool.map(examples_for_instance, seeds, [a.customers] * n, [a.orders] * n, [a.kind] * n,
+                             [a.rules] * n, chunksize=4)
             rows = [r for part in parts for r in part]
             arrays = to_arrays(rows)
-            path = a.out_dir / f"fit_{split}{'_smoke' if a.limit else ''}.npz"
+            tag = f"_rules_{a.kind}" if a.rules else ""
+            path = a.out_dir / f"fit_{split}{tag}{'_smoke' if a.limit else ''}.npz"
             np.savez_compressed(path, **arrays)
             lab, off, nb = arrays["label"], arrays["offset"], arrays["nbox"]
             near = np.abs(off) <= 2

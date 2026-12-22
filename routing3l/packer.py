@@ -383,6 +383,12 @@ def _place_points(container: dict[str, float], loading: list[tuple[int, list[dic
                                     on_fragile = on_fragile or q["fragile"]
                         if area < rules.support * l * w - EPSILON or (rules.fragility and on_fragile and not fragile):
                             continue
+                    # A fragile box may also not slide in under a box already placed that isn't fragile (stage 5d fix).
+                    if rules.fragility and fragile and any(
+                            not q["fragile"] and abs(float(q["z"]) - (z + h)) <= EPSILON
+                            and min(x + l, q["x"] + q["l"]) - max(x, q["x"]) > EPSILON
+                            and min(y + w, q["y"] + q["w"]) - max(y, q["y"]) > EPSILON for q in placed):
+                        continue
                     trial |= {"box_id": str(box["box_id"]), "stop": stop, "fragile": fragile}
                     if rules.lifo and any(q["stop"] > stop and _blocks_door(trial, q) for q in placed):
                         continue

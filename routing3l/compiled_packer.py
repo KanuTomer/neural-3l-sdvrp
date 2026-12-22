@@ -14,6 +14,8 @@ from numba import njit
 
 from routing3l.packer import EPSILON, STATS
 
+MAX_KINDS = 52  # kinds of box _route_points keeps notes for (the bits a float64 holds exactly)
+
 
 @njit(cache=True)
 def _all_placed(dims, order, n, truck, spaces) -> bool:
@@ -179,29 +181,62 @@ def _add_point(points, count, x, y, z, seq, truck):
     (x, z, y, age), the order in which packer._place_points tries them."""
     if not (x < truck[0] - EPSILON and y < truck[1] - EPSILON and z < truck[2] - EPSILON):
         return count
-    for i in range(count):
-        if points[i, 0] == x and points[i, 1] == y and points[i, 2] == z:
-            return count
-    k = count
-    while k > 0 and (points[k - 1, 0], points[k - 1, 2], points[k - 1, 1], points[k - 1, 3]) > (x, z, y, seq):
-        points[k] = points[k - 1]
-        k -= 1
-    points[k, 0], points[k, 1], points[k, 2], points[k, 3] = x, y, z, seq
+    k, end = 0, count  # binary search for the first spot not before (x, z, y)
+    while k < end:
+        mid = (k + end) // 2
+        if (points[mid, 0], points[mid, 2], points[mid, 1]) < (x, z, y):
+            k = mid + 1
+        else:
+            end = mid
+    if k < count and points[k, 0] == x and points[k, 1] == y and points[k, 2] == z:
+        return count
+    for i in range(count, k, -1):
+        for a in range(5):
+            points[i, a] = points[i - 1, a]
+    points[k, 0], points[k, 1], points[k, 2], points[k, 3], points[k, 4] = x, y, z, seq, 0.0
     return count + 1
+
+
+@njit(cache=True)
+def _alike(dims, stop, fragile, a, b):
+    """Are boxes a and b the same to the packer: same sides, stop and fragility?"""
+    return (dims[a, 0] == dims[b, 0] and dims[a, 1] == dims[b, 1] and dims[a, 2] == dims[b, 2]
+            and stop[a] == stop[b] and fragile[a] == fragile[b])
+
+
+@njit(cache=True)
+def _same_loading(dims, stop, fragile, order, other):
+    """Do two loading orders give the packer the same boxes in the same sequence? Then the answer is the same."""
+    for i in range(order.shape[0]):
+        if order[i] != other[i] and not _alike(dims, stop, fragile, order[i], other[i]):
+            return False
+    return True
 
 
 @njit(cache=True)
 def _route_points(dims, stop, fragile, order, truck, upright, lifo, fragility, support, points, placed):
     """packer._place_points for one loading order: True if every box finds a spot.
-    Fills `placed` (x y z l w h stop fragile)."""
-    points[0, 0], points[0, 1], points[0, 2], points[0, 3] = 0.0, 0.0, 0.0, 0.0
+    Fills `placed` (x y z l w h stop fragile).
+
+    Orders hold many copies of a box, so each spot remembers (points[:, 4], one bit per kind of box) which kinds
+    can never go there. Boxes are only ever added, so a spot refused for the truck's walls, an overlap, a fragile
+    box or a blocked door stays refused for every copy; one refused for too little support may work later."""
+    points[0] = 0.0
     count, seq, m = 1, 1.0, 0
+    first_of, kinds = np.empty(MAX_KINDS, np.int64), 0  # a box of each kind seen so far
     turns = 2 if upright else 6
     turn = np.empty((6, 3))
     for i in range(order.shape[0]):
         b = order[i]
         a, bb, c = dims[b, 0], dims[b, 1], dims[b, 2]
         is_fragile, st = fragile[b], stop[b]
+        kind = 0
+        while kind < kinds and not _alike(dims, stop, fragile, b, first_of[kind]):
+            kind += 1
+        if kind == kinds and kinds < MAX_KINDS:
+            first_of[kind] = b
+            kinds += 1
+        bit = 1 << kind if kind < MAX_KINDS else 0  # 0: no notes for this box
         if upright:  # packer.UPRIGHT
             turn[0, 0], turn[0, 1], turn[0, 2], turn[1, 0], turn[1, 1], turn[1, 2] = a, bb, c, bb, a, c
         else:  # packer.ORIENTATIONS
@@ -210,7 +245,10 @@ def _route_points(dims, stop, fragile, order, truck, upright, lifo, fragility, s
             turn[4, 0], turn[4, 1], turn[4, 2], turn[5, 0], turn[5, 1], turn[5, 2] = c, a, bb, c, bb, a
         found = False
         for s in range(count):
+            if int(points[s, 4]) & bit:
+                continue
             x, y, z = points[s, 0], points[s, 1], points[s, 2]
+            never = True
             for t in range(turns):
                 l, w, h = turn[t, 0], turn[t, 1], turn[t, 2]
                 if x + l > truck[0] + EPSILON or y + w > truck[1] + EPSILON or z + h > truck[2] + EPSILON:
@@ -233,7 +271,21 @@ def _route_points(dims, stop, fragile, order, truck, upright, lifo, fragility, s
                             if dx > EPSILON and dy > EPSILON:
                                 area += dx * dy
                                 on_fragile = on_fragile or placed[q, 7] > 0.5
-                    if area < support * l * w - EPSILON or (fragility and on_fragile and not is_fragile):
+                    if fragility and on_fragile and not is_fragile:
+                        continue
+                    if area < support * l * w - EPSILON:
+                        never = False
+                        continue
+                if fragility and is_fragile:  # nor slide in under a box that isn't fragile (stage 5d fix)
+                    under = False
+                    for q in range(m):
+                        if placed[q, 7] < 0.5 and abs(placed[q, 2] - (z + h)) <= EPSILON:
+                            dx = min(x + l, placed[q, 0] + placed[q, 3]) - max(x, placed[q, 0])
+                            dy = min(y + w, placed[q, 1] + placed[q, 4]) - max(y, placed[q, 1])
+                            if dx > EPSILON and dy > EPSILON:
+                                under = True
+                                break
+                    if under:
                         continue
                 if lifo:
                     blocked = False
@@ -251,13 +303,17 @@ def _route_points(dims, stop, fragile, order, truck, upright, lifo, fragility, s
                 break
             if found:
                 break
+            if never and bit:
+                points[s, 4] = float(int(points[s, 4]) | bit)
         if not found:
             return False
         x, y, z, l, w, h = placed[m - 1, 0], placed[m - 1, 1], placed[m - 1, 2], placed[m - 1, 3], placed[m - 1, 4], placed[m - 1, 5]
         keep = 0
         for s in range(count):  # drop the spots the new box now covers
             if not (_in(points[s, 0], x, l) and _in(points[s, 1], y, w) and _in(points[s, 2], z, h)):
-                points[keep] = points[s]
+                if keep < s:
+                    for a in range(5):
+                        points[keep, a] = points[s, a]
                 keep += 1
         count = keep
         for corner in range(3):
@@ -301,8 +357,11 @@ def pack_route_compiled(container: dict[str, float], stops: list[list[dict[str, 
     n = len(boxes)
     truck = np.array([container[k] for k in "LWH"], np.float64)
     if rules.packer == "points":
-        points, placed = np.empty((9 * n + 1, 4)), np.empty((n, 8))
-        for order in _loading_orders(stops):
+        points, placed = np.empty((9 * n + 1, 5)), np.empty((n, 8))
+        orders = _loading_orders(stops)
+        for k, order in enumerate(orders):
+            if any(_same_loading(dims, stop, fragile, order, other) for other in orders[:k]):
+                continue
             if _route_points(dims, stop, fragile, order, truck, rules.upright, rules.lifo, rules.fragility,
                              rules.support, points, placed):
                 return placed[:, :7].copy()

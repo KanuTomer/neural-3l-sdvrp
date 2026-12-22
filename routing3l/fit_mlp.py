@@ -23,13 +23,16 @@ FEATURE_NAMES = [
 ]
 
 
-def running_features(dims: np.ndarray) -> np.ndarray:
+def running_features(dims: np.ndarray, truck: np.ndarray | None = None) -> np.ndarray:
     """dims [..., T, 3] in mm (zero rows = padding) -> running totals [..., T, 14].
 
     Position t describes boxes 0..t. Box sides are sorted largest-first and divided by the
-    truck's sorted sides, so the packer's rotations don't matter.
+    truck's sorted sides, so the packer's rotations don't matter. `truck` is the truck's sides,
+    sorted largest-first, broadcastable to dims (stage 5d: each problem's own truck); by default
+    the generator's 4000 x 1800 x 1800 mm truck.
     """
-    d = np.sort(dims.astype(np.float32), axis=-1)[..., ::-1] / TRUCK.astype(np.float32)
+    truck = TRUCK.astype(np.float32) if truck is None else np.asarray(truck, dtype=np.float32)
+    d = np.sort(dims.astype(np.float32), axis=-1)[..., ::-1] / truck
     m = (dims[..., 0] > 0).astype(np.float32)
     a, b, c = d[..., 0] * m, d[..., 1] * m, d[..., 2] * m
     ab, bc, ac = a * b, b * c, a * c

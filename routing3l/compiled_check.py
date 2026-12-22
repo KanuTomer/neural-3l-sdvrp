@@ -12,9 +12,30 @@ import numpy as np
 import torch
 from numba import njit, prange
 
-from routing3l.compiled_packer import _fits, _route_placed, _route_points
+from routing3l.compiled_packer import _fits, _route_placed, _route_points, _same_loading
 from routing3l.packer import EPSILON
 from routing3l.simulator import InstanceBatch, LoadCheck
+
+
+@njit(cache=True)
+def _copy_of_refused(dims, r, refused, n):
+    """Is box r (a row of dims) as large, side by side, as one of the n refused boxes?"""
+    for i in range(n):
+        o = refused[i]
+        if dims[o, 0] == dims[r, 0] and dims[o, 1] == dims[r, 1] and dims[o, 2] == dims[r, 2]:
+            return True
+    return False
+
+
+@njit(cache=True)
+def _same_refused(dims, fragile, weight, r, refused, n):
+    """_copy_of_refused under the loading rules: identical means the same weight and fragility too."""
+    for i in range(n):
+        o = refused[i]
+        if (dims[o, 0] == dims[r, 0] and dims[o, 1] == dims[r, 1] and dims[o, 2] == dims[r, 2]
+                and fragile[o] == fragile[r] and weight[o] == weight[r]):
+            return True
+    return False
 
 
 @njit(cache=True, parallel=True)
@@ -48,13 +69,17 @@ def _parts(dims, slot, loads, counts, customer, waiting, ask, truck, splitting):
         if not splitting:
             continue
         on[:] = False
+        refused, no = np.empty(S, np.int64), 0  # once a box is refused, its copies are not tried (split.py)
         for j in range(S):
-            if waiting[b, k, j]:
+            r = c * S + slot[b, c, j]
+            if waiting[b, k, j] and not _copy_of_refused(dims[b], r, refused, no):
                 on[slot[b, c, j]] = True
                 if fits_with(n):
                     out[b, k, j] = True
                 else:
                     on[slot[b, c, j]] = False
+                    refused[no] = r
+                    no += 1
         # The rest must fit an empty truck by itself, or the truck takes nothing (as in SplitDecoder).
         for j in range(S):
             on[slot[b, c, j]] = waiting[b, k, j] and not out[b, k, j]
@@ -73,6 +98,7 @@ def _route_fits(dims, fragile, weight, boxes, stops, m, nstops, truck, upright, 
         stop_of[boxes[i]] = stops[i]
     if total > max_weight + EPSILON:
         return False
+    tried = np.empty((4, m), np.int64)
     for kind in range(4):  # packer._orderings, inside each stop: as given, by volume, by footprint, by height
         n = 0
         for st in range(nstops - 1, -1, -1):  # the last stop is loaded first
@@ -89,6 +115,12 @@ def _route_fits(dims, fragile, weight, boxes, stops, m, nstops, truck, upright, 
                     j -= 1
                 key[j], order[j] = k, r
                 n += 1
+        tried[kind] = order[:n]
+        again = False
+        for other in range(kind):
+            again = again or _same_loading(dims, stop_of, fragile, tried[kind], tried[other])
+        if again:
+            continue
         if points_packer:
             if _route_points(dims, stop_of, fragile, order[:n], truck, upright, lifo, fragility, support, points, placed):
                 return True
@@ -112,7 +144,7 @@ def _parts_rules(dims, fragile, weight, slot, loads, stops, counts, nstops, cust
         boxes, at = np.empty(size, np.int64), np.empty(size, np.int64)
         order, key = np.empty(size, np.int64), np.empty(size, np.float64)
         stop_of = np.zeros(dims.shape[1], np.float64)
-        spaces, points, placed = np.empty((3 * size + 1, 8)), np.empty((9 * size + 1, 4)), np.empty((size, 8))
+        spaces, points, placed = np.empty((3 * size + 1, 8)), np.empty((9 * size + 1, 5)), np.empty((size, 8))
         boxes[:n], at[:n] = loads[b, k, :n], stops[b, k, :n]
         on = np.zeros(S, np.bool_)  # by box number; the packer sees a customer's boxes in that order
 
@@ -130,8 +162,10 @@ def _parts_rules(dims, fragile, weight, slot, loads, stops, counts, nstops, cust
         if not splitting:
             continue
         on[:] = False
+        refused, no = np.empty(S, np.int64), 0  # once a box is refused, its copies are not tried (split.py)
         for j in range(S):
-            if waiting[b, k, j]:
+            r = c * S + slot[b, c, j]
+            if waiting[b, k, j] and not _same_refused(dims[b], fragile[b], weight[b], r, refused, no):
                 on[slot[b, c, j]] = True
                 m = n
                 for i in range(S):
@@ -143,6 +177,8 @@ def _parts_rules(dims, fragile, weight, slot, loads, stops, counts, nstops, cust
                     out[b, k, j] = True
                 else:
                     on[slot[b, c, j]] = False
+                    refused[no] = r
+                    no += 1
         # The rest must fit an empty truck by itself, or the truck takes nothing (as in SplitDecoder).
         m = 0
         for j in range(S):

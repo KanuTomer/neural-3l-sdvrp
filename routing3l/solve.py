@@ -140,11 +140,13 @@ def check_problem(data: Any) -> dict[str, Any]:
 # --- the network --------------------------------------------------------------------------------
 
 def choose_network(inst: Instance, split: bool) -> tuple[str, list[str]]:
-    """The network trained on the most similar problems, and in what way this problem is different."""
+    """The network trained on the most similar problems, and in what way this problem is different.
+    When trucks come first and orders may be split: always the one network that can split. It uses fewer trucks
+    on normal orders too (stage 5d), because it can fill the space left in a truck with part of an order."""
     n = len(inst.customer_ids)
     order = sum(b["length"] * b["width"] * b["height"] for own in inst.boxes.values() for b in own) / n
-    order /= CONTAINER["L"] * CONTAINER["W"] * CONTAINER["H"]
-    if order > BETWEEN:
+    order /= inst.container["L"] * inst.container["W"] * inst.container["H"]  # this problem's own truck
+    if order > BETWEEN or (split and inst.goal == "trucks_then_distance"):
         name, trained, usual = "route_L20_split_1h" if split else "route_L20_whole_1h", 20, LARGE_ORDERS
     else:
         name, trained, usual = ("route_R20", 20, NORMAL_ORDERS) if n <= 35 else ("route_R50", 50, NORMAL_ORDERS)
@@ -172,7 +174,11 @@ def _network(data: dict[str, Any], name: str, device: str) -> list[list[Stop]]:
         check = SplitCompiledCheck() if model.split else CompiledCheck()
         fit = MLPCheck(RESULTS / "fit_mlp.npz", device=device)
         sim, _ = build_routes(model, InstanceBatch([data], device), check, fit, greedy=True)
-        return sim.routes()[0][int(sim.distance[0].argmin())]
+        # The network makes one plan from every start; keep the best by the problem's own goal.
+        trucks, distance = sim.trucks[0].tolist(), sim.distance[0].tolist()
+        trucks_first = data.get("goal") == "trucks_then_distance"
+        best = min(range(len(distance)), key=lambda k: (trucks[k] if trucks_first else 0, distance[k]))
+        return sim.routes()[0][best]
 
 
 # --- solving ------------------------------------------------------------------------------------

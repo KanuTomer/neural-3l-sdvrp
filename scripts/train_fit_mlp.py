@@ -93,11 +93,14 @@ def main() -> None:
     ap.add_argument("--limit-rows", type=int)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, default=Path("results/fit_mlp.npz"))
+    ap.add_argument("--data-tags", nargs="+", default=[""],
+                    help="dataset files to join, e.g. _rules_normal _rules_large (stage 5d)")
+    ap.add_argument("--baseline", type=Path, help="also score this saved MLP (.npz) on the same test split")
     a = ap.parse_args()
 
     torch.manual_seed(a.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    data = {s: load_split(s) for s in ("train", "val", "test")}
+    data = {s: load_split(s, tags=tuple(a.data_tags)) for s in ("train", "val", "test")}
     t = time.perf_counter()
     X = {s: row_features(d) for s, d in data.items()}
     print(f"features built in {time.perf_counter() - t:.0f}s; rows: " + ", ".join(f"{s} {len(x)}" for s, x in X.items()))
@@ -157,6 +160,8 @@ def main() -> None:
     d = data["test"]
     report("14-feature logistic", logistic_b(d), d)
     report(f"MLP {a.depth}x{a.hidden:<11}", p_np, d)
+    if a.baseline:
+        report(f"baseline {a.baseline.name}", NumpyFitMLP(a.baseline).prob(X["test"]), d)
     print("\n== inference cost")
     time_numpy(net, np.random.default_rng(0))
 

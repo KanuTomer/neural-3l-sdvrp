@@ -3,7 +3,8 @@
 Routes here are lists of stops (solution.py): 7 is customer 7's whole order, (7, box ids) part of it.
 
   SplitDecoder.part    Which boxes of an order can still go on a truck: try them from the largest down
-                       and keep each one the packer can load with everything already there.
+                       and keep each one the packer can load with everything already there. Once a box is
+                       refused, its identical copies are not tried (stage 5d: orders with many copies).
   SplitDecoder.decode  Cut an ordering of customers into trucks twice, and keep the shorter result:
                        once without splitting, like PackingDecoder, and once where a truck that has no
                        room for the next order takes part of it, if that is worth the extra drive. The
@@ -41,6 +42,8 @@ class SplitDecoder(WholeDecoder):
         self.ids = {c: tuple(b["box_id"] for b in inst.boxes[c]) for c in inst.customer_ids}
         self.volume = {b["box_id"]: b["length"] * b["width"] * b["height"]
                        for c in inst.customer_ids for b in inst.boxes[c]}
+        self.kind = {b["box_id"]: (b["length"], b["width"], b["height"], b.get("weight"), bool(b.get("fragile")))
+                     for c in inst.customer_ids for b in inst.boxes[c]}  # boxes of one kind are identical
         self.truck = inst.container["L"] * inst.container["W"] * inst.container["H"]
         self.parts: dict[tuple, tuple[str, ...]] = {}
 
@@ -65,11 +68,15 @@ class SplitDecoder(WholeDecoder):
         at = len(route) if at is None else at
         key = (tuple(route), stop, at)
         if key not in self.parts:
-            cid, room, taken = customer_of(stop), self.free(route), []
+            cid, room, taken, refused = customer_of(stop), self.free(route), [], set()
             for box in sorted(self.boxes(stop), key=self.volume.__getitem__, reverse=True):
+                if self.kind[box] in refused:
+                    continue
                 if self.volume[box] <= room and self.fits(route[:at] + [self.stop(cid, taken + [box])] + route[at:]):
                     taken.append(box)
                     room -= self.volume[box]
+                else:
+                    refused.add(self.kind[box])
             if len(self.parts) >= self.cache_limit:
                 self.parts.clear()
             self.parts[key] = tuple(taken)
