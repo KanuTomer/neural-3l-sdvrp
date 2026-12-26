@@ -14,7 +14,7 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
 2. **Neural route builder.** An attention model picks the next customer one at a time. It learns by reinforcement learning, with no example solutions. It solves each problem once from every starting customer and keeps the shortest result.
 3. **Methods to compare with.** The dissertation's baseline GA (baseline C) and its improved proposed model, nearest customer, and Clarke-Wright savings with 2-opt.
 4. **Demo.** A web app and an API: pick or upload a problem, let the network, savings and the proposed model solve it, follow each truck's route on a map, and watch its boxes load in 3D.
-5. **Realistic loading (stage 5, in progress).**
+5. **Realistic loading (stage 5).**
    - **The rules:** an optional setting with the five rules of the published problem (Bortfeldt and Yi, 2020): weight limit, unloading order, boxes kept upright, 75% support from below, and fragile boxes.
    - **A stronger packer** for them: extreme points, where a box may rest across several boxes.
    - **Big orders:** orders too big for one truck go out in full trucks first.
@@ -22,6 +22,7 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
    - **Who wins (rules on, orders may be split):** the proposed GA, which aims for fewest trucks, uses the fewest on normal orders and ties with the network on large ones. The network now uses fewer trucks than savings on average in all three test sets. On large orders its routes are shorter too; on normal orders they are 2–3% longer, and savings still wins slightly more problems.
    - **The published problems:** a reader for Bortfeldt and Yi's 35 instances (download the data yourself; its licence doesn't allow it here). Problems may now give distances as a table, such as real road distances. Every instance is checked to have a solution under the rules.
    - With the rules off, every earlier result is unchanged. [reports/stage5.md](reports/stage5.md) has the details.
+6. **The published benchmark (stage 6).** All three methods on those 35 published problems, checked by a second, independent checker (results below).
 
 ## Demo
 Try it online: **[adeadkid-3l-sdvrp-demo.hf.space](https://adeadkid-3l-sdvrp-demo.hf.space)** (a free Hugging Face Space; after a quiet spell it sleeps, and the first visit takes about a minute to wake it). The API is at [/api/docs](https://adeadkid-3l-sdvrp-demo.hf.space/api/docs) there too.
@@ -62,6 +63,21 @@ The demo needs no GPU. Baseline C is left out of it. [reports/stage4.md](reports
 [reports/stage3.md](reports/stage3.md) has the full story.
 
 Every truck in these results was confirmed by the real packer. Times are medians from one laptop (RTX 4050 GPU). Only the route builder uses the GPU, and it doesn't need one: on the processor alone it gives the same routes, in 0.18 s with splitting.
+
+**Published benchmark**, all 35 of Bortfeldt and Yi's problems (5–199 customers, up to 14,230 boxes) with the five loading rules. The goal is fewest trucks, then distance:
+
+| | Any order may be split: trucks | Distance | Split only when needed: trucks | Distance |
+|---|---|---|---|---|
+| **Neural route builder** | **1,502** | **93,633** | 1,834 | 104,688 |
+| Savings (classical) | 1,547 | 94,282 | 1,820 | **102,841** |
+| Dissertation's proposed model (GA) | 1,545 | 103,560 | **1,802** | 107,759 |
+| Published best | 1,514 | 96,075 | 1,811 | 102,914 |
+
+- **When any order may be split,** the network does best of the three. Against the published results it is better on 18 problems and worse on 16, so the two are close. Part of its lead comes from splitting orders more freely than the published method does.
+- **When orders are split only if they must be,** the network uses the most trucks. The GA uses the fewest, but drives the furthest.
+- **Not an even contest:** ours is one run each, theirs is the best of ten, on different computers and time limits. On the biggest problems, the clean-up that every method gets does much of the work.
+
+[reports/stage6.md](reports/stage6.md) has every problem, the times and the limits of the comparison.
 
 **Fit predictor inside the GA**, on 100 test problems with 50 customers:
 
@@ -131,6 +147,9 @@ python scripts/analyze_test_comparison.py
 # Print the results of the final tests from the saved runs: whole orders, then split delivery
 python scripts/run_final_test.py --report-only
 python scripts/run_split_test.py --report-only
+
+# Print the published benchmark (needs the authors' data; reports/stage6.md says where to get it)
+python scripts/run_published.py --report-only
 
 # Score the network that splits orders on 20 new problems
 python scripts/score_route_model.py --model results/route_L20_split_1h.pt --orders large --problems 20

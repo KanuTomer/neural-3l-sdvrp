@@ -1,5 +1,6 @@
 """Stage 3: large orders, the checker for split deliveries, and the methods that split."""
 
+import time
 import random
 
 import pytest
@@ -96,6 +97,13 @@ def test_cutting_an_ordering_with_splits(big):
         assert decoder.distance(best) == min(decoder.distance(whole), decoder.distance(split))
         splits += checked["split_customers"]
     assert splits > 0
+
+
+def test_split_move_stops_at_its_deadline(big):
+    decoder = SplitDecoder(big)
+    before = [[c] for c in big.customer_ids]
+    assert split_move(decoder, before, deadline=time.perf_counter() - 1) == before
+    assert split_move(decoder, before, deadline=time.perf_counter() + 1e6) == split_move(decoder, before)
 
 
 def test_split_move_shortens_routes(big):

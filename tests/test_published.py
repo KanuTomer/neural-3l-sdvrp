@@ -9,7 +9,7 @@ import math
 import pytest
 
 from routing3l.instances import Instance, generate_instance
-from routing3l.published import DEFAULT_ZIP, check_zip, list_published, load_published, mds, parse_published
+from routing3l.published import DEFAULT_ZIP, check_zip, list_published, load_published, mds, parse_published, published_results
 from routing3l.solution import direct_trips, evaluate_solution, route_distance, with_trips
 from routing3l.heuristics import savings
 
@@ -136,3 +136,12 @@ def test_real_sha03_savings_finishes():
 
     r = solve(load_published("Sha03"), "savings", split=True)
     assert r["trucks"] == 4 and r["direct_trips"] == 1
+
+
+@needs_data
+def test_published_results_of_both_versions():
+    optional, forced = published_results(), published_results(forced=True)
+    assert optional.keys() == forced.keys() == set(list_published())
+    assert (optional["by_18"]["trucks"], optional["by_18"]["distance"]) == (65, 3647.1)
+    assert (forced["by_18"]["trucks"], forced["by_18"]["distance"]) == (64, 3665.6)
+    assert all(r["runs"] == 10 for r in [*optional.values(), *forced.values()])

@@ -364,7 +364,7 @@ On four of these 11 problems the network uses **fewer trucks than the best publi
 | by_10 | 33 / 2,124.0 | 34 / 2,077.3 |
 | by_18 | 61 / 3,665.4 | 65 / 3,647.1 |
 
-**This is not a claim that the network beats the published method.** It was never trained on such problems, and plain savings also looked too good on two instances in 5c. The likelier explanation is that our problem is easier than theirs somewhere: a looser reading of a rule, or freer splitting. Our checker can't show this, because it tests the rules as *we* read them. Settling it is the first job of stage 6, before any comparison. On the other seven, the network ties on trucks in five (Sha01, Sha04, Sha11, Sha13, by_06) and needs one more in two (Sha10, by_02).
+**This is not a claim that the network beats the published method.** It was never trained on such problems, and plain savings also looked too good on two instances in 5c. The likelier explanation is that our problem is easier than theirs somewhere: a looser reading of a rule, or freer splitting. Our checker can't show this, because it tests the rules as *we* read them. Settling it is the first job of stage 6, before any comparison. (Settled there: the answers are valid, and most of the lead comes from freer splitting. See [stage6.md](stage6.md).) On the other seven, the network ties on trucks in five (Sha01, Sha04, Sha11, Sha13, by_06) and needs one more in two (Sha10, by_02).
 
 ### Checks
 - All 277 tests pass.
