@@ -449,21 +449,37 @@ class ProposedGA:
         rest.insert(rest.index(taker[0]) if donor < small else rest.index(taker[-1]) + 1, moved)
         return rest
 
-    def run(self) -> dict[str, Any]:
+    def run(self, deadline: float | None = None) -> dict[str, Any]:
+        """After `deadline` (a time.perf_counter() value) stop, also in the middle of a generation, and return the
+        best ordering so far. At least one ordering is always scored."""
         cfg, rng, ids = self.config, self.rng, self.inst.customer_ids
         start = time.perf_counter()
+
+        def late() -> bool:
+            return deadline is not None and time.perf_counter() > deadline
+
         population = [rng.sample(ids, len(ids)) for _ in range(cfg.pop_size - 2)] + [ids[:], ids[::-1]]
         best_score, best_order = float("inf"), ids[:]
         history, history_seconds = [], []
         refined = min(cfg.pop_size, max(ADAPTIVE_MIN, int(round(cfg.pop_size * ADAPTIVE_FRACTION))))
         for _ in range(cfg.gens):
-            ranked = sorted(((self.fast(o)[0], o) for o in population), key=lambda x: x[0])
-            ranked[:refined] = [(self.adaptive(o)[0], o) for _, o in ranked[:refined]]
+            ranked = []
+            for o in population:
+                if ranked and late():
+                    break
+                ranked.append((self.fast(o)[0], o))
+            ranked.sort(key=lambda x: x[0])
+            for i, (_, o) in enumerate(ranked[:refined]):
+                if late():
+                    break
+                ranked[i] = (self.adaptive(o)[0], o)
             ranked.sort(key=lambda x: x[0])
             if ranked[0][0] < best_score:
                 best_score, best_order = ranked[0][0], ranked[0][1][:]
             history.append(best_score)
             history_seconds.append(round(time.perf_counter() - start, 3))
+            if late():
+                break
 
             scores, orders = [s for s, _ in ranked], [o for _, o in ranked]
             population = [o[:] for o in orders[:max(4, int(0.05 * cfg.pop_size))]]
@@ -473,6 +489,10 @@ class ProposedGA:
                 child = order_crossover(rng, a, b) if rng.random() < cfg.cx_prob else a[:]
                 population.append(self.mutate(child))
 
+        if late():  # no time for the last attempts: keep the best score this ordering already has
+            key = tuple(best_order)
+            score, best = min((cache[key] for cache in (self.fast_cache, self.adaptive_cache) if key in cache), key=lambda x: x[0])
+            return self._result(score, best, history, history_seconds, start)
         score, best = self.adaptive(best_order)
         new_score, new = self.refine(best_order)
         if new_score < score and (
@@ -481,15 +501,19 @@ class ProposedGA:
                 or (new.fill_min > best.fill_min + 1e-6 and new.distance <= best.distance * FINAL_MAX_LONGER)
                 or new.distance <= best.distance):
             score, best = new_score, new
+        return self._result(score, best, history, history_seconds, start)
+
+    @staticmethod
+    def _result(score: float, best: Partition, history: list[float], history_seconds: list[float], start: float) -> dict[str, Any]:
         return {"best_score": score, "routes": best.lists, "history": history, "history_seconds": history_seconds,
                 "runtime_seconds": time.perf_counter() - start}
 
 
 def run_proposed(instance_data: dict[str, Any], config: GAConfig = GAConfig(),
-                 make_decoder: Callable[[Instance], PackingDecoder] = PackingDecoder) -> dict[str, Any]:
+                 make_decoder: Callable[[Instance], PackingDecoder] = PackingDecoder, deadline: float | None = None) -> dict[str, Any]:
     """Run the adapted model on one instance; the result is checked by evaluate_solution, as for run_ga.
 
-    With make_decoder=SplitDecoder (routing3l/split.py) it may split orders."""
+    With make_decoder=SplitDecoder (routing3l/split.py) it may split orders. deadline: see ProposedGA.run."""
     inst = Instance(instance_data)
     decoder = make_decoder(inst)
     split = isinstance(decoder, SplitDecoder)
@@ -504,7 +528,7 @@ def run_proposed(instance_data: dict[str, Any], config: GAConfig = GAConfig(),
         return Loaded(True, n, n, sum(map(volume, route)) / truck) if decoder.fits(route) else Loaded(False, n, 0, 0.0)
 
     calls, seconds = packer.STATS.calls, packer.STATS.seconds
-    result = ProposedGA(inst, (SplitLimit if split else PackerLimit)(inst, decoder), load, config).run()
+    result = ProposedGA(inst, (SplitLimit if split else PackerLimit)(inst, decoder), load, config).run(deadline)
     calls, seconds = packer.STATS.calls - calls, packer.STATS.seconds - seconds
     checked = evaluate_solution(inst, result["routes"], allow_split=split)
     return {

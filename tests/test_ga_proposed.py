@@ -1,8 +1,10 @@
 import random
+import time
 
 from routing3l.ga_baseline_c import GAConfig, PackingDecoder
 from routing3l.ga_proposed import PackerLimit, run_proposed
 from routing3l.instances import Instance, generate_instance
+from routing3l.split import SplitDecoder
 
 SEED = 5_300_000
 
@@ -36,3 +38,16 @@ def test_run_is_valid_and_repeatable():
     assert a["routes"] == b["routes"] and a["best_score"] == b["best_score"]
     assert a["infeasible_routes"] == 0  # evaluate_solution also raises if a customer is missed or repeated
     assert all(x >= y for x, y in zip(a["history"], a["history"][1:]))
+
+
+def test_a_deadline_stops_it_inside_a_generation_with_a_valid_answer():
+    data = generate_instance(20, SEED + 3)
+    cfg = GAConfig(pop_size=40, gens=200, seed=1)
+    passed = run_proposed(data, cfg, deadline=time.perf_counter() - 1)  # one ordering is scored, nothing more
+    assert passed["trucks"] and passed["infeasible_routes"] == 0 and len(passed["history"]) == 1
+    start = time.perf_counter()
+    some = run_proposed(data, cfg, SplitDecoder, deadline=start + 0.5)
+    assert some["infeasible_routes"] == 0 and 1 <= len(some["history"]) < 200
+    assert time.perf_counter() - start < 5
+    far = run_proposed(data, GAConfig(pop_size=20, gens=5, seed=1), deadline=time.perf_counter() + 1000)
+    assert far["routes"] == run_proposed(data, GAConfig(pop_size=20, gens=5, seed=1))["routes"]

@@ -38,6 +38,7 @@ SAMPLE_SEED, SAMPLES = 3_000_000, 100_000  # problems no training, development o
 METHODS = {"network": "Neural network", "savings": "Savings", "proposed": "Proposed model (GA)"}
 GAS = ("proposed",)
 MAX_GENS = 1000
+GA_SHARE = 0.5  # with a time limit, the GA may search for half of it; the rest is left for the clean-up
 
 MAX_CUSTOMERS, MAX_BOXES, SMALLEST_BOX = 50, 30, 10.0  # limits for other people's problems (boxes per order; mm)
 # Average order, as a share of the truck: 0.03-0.08 in normal problems and 0.20-0.30 in large ones.
@@ -184,9 +185,11 @@ def _network(data: dict[str, Any], name: str, device: str) -> list[list[Stop]]:
 # --- solving ------------------------------------------------------------------------------------
 
 def solve(data: dict[str, Any], method: str, split: bool = True, gens: int = 200, seed: int = 42,
-          device: str = "cpu") -> dict[str, Any]:
+          device: str = "cpu", limit: float | None = None) -> dict[str, Any]:
     """`data` must come from sample_problem, check_problem or the generator. gens and seed are only for
-    the GAs. "seconds" is the search and its clean-up, without the final check."""
+    the GAs. "seconds" is the search and its clean-up, without the final check. limit: after this many seconds
+    the clean-up stops where it is (stage 6; the network's and savings' own routes are always finished first, and
+    a GA stops after half the time). "gens" in the answer is the number of generations started."""
     if method not in METHODS:
         raise ValueError(f"Unknown method {method!r}; choose from {', '.join(METHODS)}")
     if method in GAS and not 1 <= gens <= MAX_GENS:
@@ -202,8 +205,11 @@ def solve(data: dict[str, Any], method: str, split: bool = True, gens: int = 200
         routes = savings(inst)
     else:
         config, decoder = GAConfig(gens=gens, seed=seed), SplitDecoder if split else WholeDecoder
-        routes = run_proposed(data, config, decoder)["routes"]
-    routes = two_opt(inst, split_move(SplitDecoder(inst), two_opt(inst, routes), MAX_PARTS if split else 1))
+        found = run_proposed(data, config, decoder, None if limit is None else start + GA_SHARE * limit)
+        routes, gens = found["routes"], len(found["history"])
+    routes = split_move(SplitDecoder(inst), two_opt(inst, routes), MAX_PARTS if split else 1,
+                        None if limit is None else start + limit)
+    routes = two_opt(inst, routes)
     routes = with_trips(trips, inst, routes)
     seconds = time.perf_counter() - start
 

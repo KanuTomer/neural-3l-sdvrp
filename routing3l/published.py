@@ -170,13 +170,13 @@ def _sheets(xlsx: bytes) -> dict[str, list[dict[str, str]]]:
     return sheets
 
 
-def published_results(source: Path = DEFAULT_ZIP) -> dict[str, dict[str, Any]]:
-    """Bortfeldt and Yi's results with optional splitting (sheets Sha-o and BY-o), per instance:
-    the best run (fewest trucks, then distance), its direct ("shuttle") trips, and the means over seeds."""
+def published_results(source: Path = DEFAULT_ZIP, forced: bool = False) -> dict[str, dict[str, Any]]:
+    """Bortfeldt and Yi's results with optional splitting (sheets Sha-o and BY-o), or with forced splitting
+    only (Sha-f and BY-f: an order is split only when it can't fit one truck), per instance: the best run (fewest trucks, then distance), its direct ("shuttle") trips, and the means over seeds."""
     with zipfile.ZipFile(source) as z:
         sheets = _sheets(z.read("supplementary-material-for-ejor/3L-SDVRP-results.xlsx"))
     runs: dict[str, list[tuple[int, float, int]]] = {}
-    for sheet, prefix in (("Sha-o", "Sha"), ("BY-o", "by_")):
+    for sheet, prefix in ((f"Sha-{'f' if forced else 'o'}", "Sha"), (f"BY-{'f' if forced else 'o'}", "by_")):
         for row in sheets[sheet]:
             if row.get("C") == "BEST VALUES":  # a summary table follows the runs
                 break

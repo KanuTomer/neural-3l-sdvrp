@@ -16,6 +16,7 @@ Every truck is confirmed by the one packer.
 """
 from __future__ import annotations
 
+import time
 from itertools import combinations
 from typing import Iterable
 
@@ -115,9 +116,11 @@ class SplitDecoder(WholeDecoder):
         return extra < route_distance(self.inst, [cid]) * self.size(part) / (USUAL_FILL * self.truck)
 
 
-def split_move(decoder: SplitDecoder, routes: list[Route], max_parts: int = MAX_PARTS) -> list[Route]:
+def split_move(decoder: SplitDecoder, routes: list[Route], max_parts: int = MAX_PARTS,
+               deadline: float | None = None) -> list[Route]:
     """Repeat until nothing helps: take a customer off its truck(s) and give its boxes to the truck, or
-    the 2-3 trucks, that add the least distance. max_parts=1 only moves whole orders."""
+    the 2-3 trucks, that add the least distance. max_parts=1 only moves whole orders. After `deadline`
+    (a time.perf_counter() value) it stops and returns the best routes so far, which are always complete."""
     inst = decoder.inst
     improved = True
     while improved:
@@ -132,6 +135,8 @@ def split_move(decoder: SplitDecoder, routes: list[Route], max_parts: int = MAX_
                 spots.append(min((route_distance(inst, r[:at] + [cid] + r[at:]) - d, i, at) for at in range(len(r) + 1)))
             groups = [(sum(x[0] for x in g), n, g) for n in range(1, max_parts + 1) for g in combinations(spots, n)]
             for cost, _, group in sorted(g for g in groups if g[0] < saved - 1e-6):
+                if deadline is not None and time.perf_counter() > deadline:
+                    return routes
                 new = _share(decoder, others, cid, group)
                 # Also check trucks that only lost boxes: for a heuristic packer, fewer boxes can fit worse.
                 # The estimate counts every truck in the group, but the order may fit in fewer. With a distance
