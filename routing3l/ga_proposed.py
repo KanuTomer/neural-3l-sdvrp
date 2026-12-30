@@ -23,13 +23,21 @@ is a replaceable part:
 
 The score is the model's own, so it may accept longer routes for fuller trucks. Comparisons with
 other methods use the distance and trucks from evaluate_solution, not this score.
+
+Two options for the hybrid test (stage 7). Both are off by default, and then nothing changes:
+  plain  score only the problem's own goal: distance, or fewest trucks and then distance. The evenness
+         terms were weighted for the dissertation's distances. On the published problems they weigh about
+         as much as the distance.
+  seeds  finished plans to start from, in place of random orderings. An ordering alone doesn't say where
+         each truck ends or how an order is split, so a seed's ordering also remembers its own trucks. A
+         child made from it is cut into trucks as usual.
 """
 from __future__ import annotations
 
 import random
 import time
 from dataclasses import asdict, dataclass
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, Sequence
 
 from routing3l import packer
 from routing3l.ga_baseline_c import GAConfig, PackingDecoder, order_crossover, tournament_select
@@ -217,8 +225,13 @@ def _uneven(tiny: int, fill_std: float, fill_min: float, fill_avg: float) -> boo
 
 
 class ProposedGA:
-    def __init__(self, inst: Instance, limit: BoxLimit, load: Callable[[Route], Loaded], config: GAConfig) -> None:
-        self.inst, self.limit, self.config = inst, limit, config
+    def __init__(self, inst: Instance, limit: BoxLimit, load: Callable[[Route], Loaded], config: GAConfig,
+                 plain: bool = False, seeds: Sequence[list[Route]] = ()) -> None:
+        self.inst, self.limit, self.config, self.plain = inst, limit, config, plain
+        self.plans: dict[tuple[int, ...], list[list[Route]]] = {}  # a seed's ordering -> its own trucks
+        for routes in seeds:
+            order = tuple(dict.fromkeys(customer_of(stop) for r in routes for stop in r))
+            self.plans.setdefault(order, []).append(routes)
         self.rng = random.Random(config.seed)
         self._load_route = load
         self.loads: dict[tuple[int, ...], Loaded] = {}
@@ -249,7 +262,7 @@ class ProposedGA:
             box_balance=sum(abs(x.boxes - mean_boxes) for x in loads),
             merged=merged, overflow=0 if split is None else sum(self.limit.overflows(r, split) for r in routes),
         )
-        score = self._score(p)
+        score = p.distance + INFEASIBLE_FIRST * p.infeasible if self.plain else self._score(p)
         if self.inst.goal == "trucks_then_distance":
             score += TRUCK_FIRST * len(p.routes) + INFEASIBLE_FIRST * p.infeasible
         return score, p
@@ -364,7 +377,7 @@ class ProposedGA:
                         continue
                     fuller = (len(new.routes) < len(now.routes) or new.fill_min > now.fill_min + 1e-6
                               or new.fill_std < now.fill_std - 1e-6)
-                    if fuller and new_score < score - 1e-6 and (best is None or new_score < best[0]):
+                    if (fuller or self.plain) and new_score < score - 1e-6 and (best is None or new_score < best[0]):
                         best = (new_score, option, new, gone)
             if best is None:
                 break
@@ -382,14 +395,17 @@ class ProposedGA:
     def fast(self, order: Route) -> tuple[float, Partition]:
         key = tuple(order)
         if key not in self.fast_cache:
-            self.fast_cache[key] = self.evaluate(self.limit.cut(order, 0), self.limit.split(order, 0))
+            split = self.limit.split(order, 0)
+            options = [self.limit.cut(order, 0), *self.plans.get(key, ())]
+            self.fast_cache[key] = min((self.evaluate(routes, split) for routes in options), key=lambda r: r[0])
         return self.fast_cache[key]
 
     def adaptive(self, order: Route) -> tuple[float, Partition]:
         key = tuple(order)
         if key not in self.adaptive_cache:
             results = []
-            for split, routes, uneven in self.prescreen(self.candidates(order)):
+            own = [(self.limit.split(order, 0), routes, True) for routes in self.plans.get(key, ())]
+            for split, routes, uneven in self.prescreen(self.candidates(order)) + own:
                 routes, merged = self.merge_tiny(routes, split)
                 if uneven:
                     routes, extra = self.relocate(routes, split, merged)
@@ -449,9 +465,10 @@ class ProposedGA:
         rest.insert(rest.index(taker[0]) if donor < small else rest.index(taker[-1]) + 1, moved)
         return rest
 
-    def run(self, deadline: float | None = None) -> dict[str, Any]:
+    def run(self, deadline: float | None = None, patience: int | None = None) -> dict[str, Any]:
         """After `deadline` (a time.perf_counter() value) stop, also in the middle of a generation, and return the
-        best ordering so far. At least one ordering is always scored."""
+        best ordering so far. At least one ordering is always scored. patience: also stop after this many generations
+        without a better score."""
         cfg, rng, ids = self.config, self.rng, self.inst.customer_ids
         start = time.perf_counter()
 
@@ -459,6 +476,7 @@ class ProposedGA:
             return deadline is not None and time.perf_counter() > deadline
 
         population = [rng.sample(ids, len(ids)) for _ in range(cfg.pop_size - 2)] + [ids[:], ids[::-1]]
+        population = [list(o) for o in self.plans] + population[len(self.plans):]
         best_score, best_order = float("inf"), ids[:]
         history, history_seconds = [], []
         refined = min(cfg.pop_size, max(ADAPTIVE_MIN, int(round(cfg.pop_size * ADAPTIVE_FRACTION))))
@@ -478,7 +496,7 @@ class ProposedGA:
                 best_score, best_order = ranked[0][0], ranked[0][1][:]
             history.append(best_score)
             history_seconds.append(round(time.perf_counter() - start, 3))
-            if late():
+            if late() or (patience is not None and len(history) > patience and best_score == history[-1 - patience]):
                 break
 
             scores, orders = [s for s, _ in ranked], [o for _, o in ranked]
@@ -496,12 +514,17 @@ class ProposedGA:
         score, best = self.adaptive(best_order)
         new_score, new = self.refine(best_order)
         if new_score < score and (
-                self.inst.goal == "trucks_then_distance"
+                self.plain or self.inst.goal == "trucks_then_distance"
                 or (len(new.routes) < len(best.routes) and new.distance <= best.distance * 1.01)
                 or (new.fill_min > best.fill_min + 1e-6 and new.distance <= best.distance * FINAL_MAX_LONGER)
                 or new.distance <= best.distance):
             score, best = new_score, new
         return self._result(score, best, history, history_seconds, start)
+
+    def best_plans(self, count: int) -> list[list[Route]]:
+        """The best different plans of the whole run, best first."""
+        found = sorted((r for cache in (self.adaptive_cache, self.fast_cache) for r in cache.values()), key=lambda r: r[0])
+        return [[list(r) for r in routes] for routes in list(dict.fromkeys(p.routes for _, p in found))[:count]]
 
     @staticmethod
     def _result(score: float, best: Partition, history: list[float], history_seconds: list[float], start: float) -> dict[str, Any]:
@@ -510,13 +533,21 @@ class ProposedGA:
 
 
 def run_proposed(instance_data: dict[str, Any], config: GAConfig = GAConfig(),
-                 make_decoder: Callable[[Instance], PackingDecoder] = PackingDecoder, deadline: float | None = None) -> dict[str, Any]:
+                 make_decoder: Callable[[Instance], PackingDecoder] = PackingDecoder, deadline: float | None = None,
+                 plain: bool = False, seeds: Sequence[list[Route]] = (), keep: int = 0,
+                 patience: int | None = None) -> dict[str, Any]:
     """Run the adapted model on one instance; the result is checked by evaluate_solution, as for run_ga.
 
-    With make_decoder=SplitDecoder (routing3l/split.py) it may split orders. deadline: see ProposedGA.run."""
+    With make_decoder=SplitDecoder (routing3l/split.py) it may split orders. deadline and patience: see ProposedGA.run.
+    plain and seeds (at most one population of plans): see the top of this file.
+    keep: also return this many of the run's best plans, as "plans"."""
     inst = Instance(instance_data)
     decoder = make_decoder(inst)
     split = isinstance(decoder, SplitDecoder)
+    if split:
+        decoder.trucks_first = plain and inst.goal == "trucks_then_distance"
+    if len(seeds) > config.pop_size:
+        raise ValueError(f"{len(seeds)} seeds don't fit in a population of {config.pop_size}")
     truck = inst.container["L"] * inst.container["W"] * inst.container["H"]
 
     def volume(stop: int) -> float:
@@ -528,7 +559,8 @@ def run_proposed(instance_data: dict[str, Any], config: GAConfig = GAConfig(),
         return Loaded(True, n, n, sum(map(volume, route)) / truck) if decoder.fits(route) else Loaded(False, n, 0, 0.0)
 
     calls, seconds = packer.STATS.calls, packer.STATS.seconds
-    result = ProposedGA(inst, (SplitLimit if split else PackerLimit)(inst, decoder), load, config).run(deadline)
+    ga = ProposedGA(inst, (SplitLimit if split else PackerLimit)(inst, decoder), load, config, plain, seeds)
+    result = ga.run(deadline, patience)
     calls, seconds = packer.STATS.calls - calls, packer.STATS.seconds - seconds
     checked = evaluate_solution(inst, result["routes"], allow_split=split)
     return {
@@ -543,4 +575,5 @@ def run_proposed(instance_data: dict[str, Any], config: GAConfig = GAConfig(),
         "packer_seconds": seconds,
         "cache_hits": decoder.cache_hits,
         **result,
+        **({"plans": ga.best_plans(keep)} if keep else {}),
     }

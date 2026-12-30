@@ -47,6 +47,7 @@ class SplitDecoder(WholeDecoder):
                      for c in inst.customer_ids for b in inst.boxes[c]}  # boxes of one kind are identical
         self.truck = inst.container["L"] * inst.container["W"] * inst.container["H"]
         self.parts: dict[tuple, tuple[str, ...]] = {}
+        self.trucks_first = False  # decode: prefer the cut with fewer trucks, then the shorter one (stage 7)
 
     # --- boxes --------------------------------------------------------------------------------
 
@@ -89,7 +90,8 @@ class SplitDecoder(WholeDecoder):
         return sum(route_distance(self.inst, r) for r in routes)
 
     def decode(self, order: list[int]) -> list[Route]:
-        return min(self.decode_whole(order), self.decode_split(order), key=self.distance)
+        return min(self.decode_whole(order), self.decode_split(order),
+                   key=lambda routes: (len(routes) if self.trucks_first else 0, self.distance(routes)))
 
     def decode_whole(self, order: list[int]) -> list[Route]:
         return super().decode(order)
