@@ -1,12 +1,14 @@
 """Classical routing methods, as reference points for the GA and the neural network.
 
-None of them learn or use randomness. Every route they build is confirmed by the one packer.
+None of them learn, and only savings can use randomness (off by default). Every route they build is confirmed by the one packer.
 
   nearest   Drive to the nearest unserved customer. If its boxes don't fit, the truck goes
             home and a new truck starts from the depot.
   savings   Clarke & Wright (1964). Start with one truck per customer. Joining the end of one
             trip to the start of another saves d(depot,a) + d(depot,b) - d(a,b). Go through the
             pairs from the largest saving down and join the trips whenever the boxes still fit.
+            It always gives the same plan. With noise, every saving is first changed by a random
+            factor, so that it gives a different plan each time (stage 7).
   two_opt   Improve finished routes: reverse any section of a route that makes it shorter, and
             repeat until nothing helps. Customers never change truck.
 
@@ -17,6 +19,7 @@ Comparing the two shows what splitting itself adds.
 """
 from __future__ import annotations
 
+import random
 import time
 from typing import Any, Callable
 
@@ -47,10 +50,12 @@ def nearest(inst: Instance) -> list[Route]:
     return routes
 
 
-def savings(inst: Instance) -> list[Route]:
+def savings(inst: Instance, noise: float = 0.0, rng: random.Random | None = None) -> list[Route]:
     ids, d = inst.customer_ids, inst.distance
     pairs = sorted(((d(0, a) + d(0, b) - d(a, b), a, b)
                     for i, a in enumerate(ids) for b in ids[i + 1:]), reverse=True)
+    if noise:
+        pairs = sorted(((s * rng.uniform(1 - noise, 1 + noise), a, b) for s, a, b in pairs), reverse=True)
     trip = {c: [c] for c in ids}  # customer -> the trip it is on now
     for saving, a, b in pairs:
         if saving <= 0:

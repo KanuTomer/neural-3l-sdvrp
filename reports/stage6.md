@@ -124,6 +124,23 @@ The average difference per problem, where every problem counts equally. "±" is 
 - **With optional splitting, time is part of the reason.** It reached all 1,000 generations on only 11 problems. On 15 it got through fewer than 20, and on by_13, by_15, by_17 and by_19 it stopped inside the first. There its answer is little more than the best of some random starts, plus the clean-up.
 - **Time is not the whole reason.** On the 11 small problems where it did finish, the network still wins 8, ties 2 and loses 1.
 - **With forced splitting it always finished** its 1,000 generations, and its routes were still the longest in total.
+- **Added after 0.10.0: its score is a large part of the reason.** The GA puts trucks first, as the problem asks. But between plans with the same number of trucks it doesn't simply prefer the shorter one. It adds penalties for unevenly filled trucks, with weights set for the dissertation's distances. Here the distances are shorter and the boxes more numerous, so those penalties are typically as large as the distance itself. In 13 of the 15 forced problems where the network or savings had a shorter answer with the same number of trucks, the GA's own score still preferred its longer one.
+
+To see how much this matters, I ran the GA on 8 of the forced problems again, scoring only trucks and then distance. The seed, the 1,000 generations and the clean-up stayed the same:
+
+| Problem | GA as in this report | GA scoring only the goal | Published best |
+|---|---|---|---|
+| Sha06 | 7 / 433.1 | 7 / 433.1 | 8 / 481.3 |
+| Sha07 | 11 / 1,734.4 | 11 / 1,609.0 | 12 / 1,694.8 |
+| Sha08 | 8 / 356.9 | 8 / 356.7 | 8 / 360.9 |
+| Sha10 | 15 / 1,860.7 | 15 / 1,707.0 | 14 / 1,590.1 |
+| Sha12 | 15 / 2,693.2 | 15 / 2,621.5 | 17 / 2,942.1 |
+| by_02 | 15 / 1,143.6 | 16 / 1,057.4 | 16 / 1,019.4 |
+| by_04 | 20 / 1,333.1 | 20 / 1,201.0 | 19 / 1,163.9 |
+| by_06 | 27 / 1,935.4 | 26 / 1,711.0 | 25 / 1,573.5 |
+| Total | 118 / 11,490 | 118 / 10,697 | 119 / 10,826 |
+
+The total distance falls by 6.9% with the same number of trucks. One problem got worse (by_02, one truck more). **So the GA results in this report are for the dissertation's own GA. They understate what a GA that aims at the published goal can do.** The other 27 forced problems and the optional ones haven't been run again.
 
 ### On big problems the clean-up does much of the work
 In a trial before the long run, I recorded the GA's plan before and after the clean-up (optional splitting, 600 s):

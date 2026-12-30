@@ -169,17 +169,23 @@ def _load(name: str, device: str) -> RouteNet:
 
 
 @torch.no_grad()
-def _network(data: dict[str, Any], name: str, device: str) -> list[list[Stop]]:
+def network_plans(data: dict[str, Any], name: str, device: str, greedy: bool = True) -> list[list[list[Stop]]]:
+    """One plan per starting customer, the best first by the problem's own goal. greedy=False samples the stops
+    (with torch's random numbers), so that every call gives other plans."""
     with _network_lock:
         model = _load(name, device)
         check = SplitCompiledCheck() if model.split else CompiledCheck()
         fit = MLPCheck(RESULTS / "fit_mlp.npz", device=device)
-        sim, _ = build_routes(model, InstanceBatch([data], device), check, fit, greedy=True)
-        # The network makes one plan from every start; keep the best by the problem's own goal.
+        sim, _ = build_routes(model, InstanceBatch([data], device), check, fit, greedy)
         trucks, distance = sim.trucks[0].tolist(), sim.distance[0].tolist()
         trucks_first = data.get("goal") == "trucks_then_distance"
-        best = min(range(len(distance)), key=lambda k: (trucks[k] if trucks_first else 0, distance[k]))
-        return sim.routes()[0][best]
+        order = sorted(range(len(distance)), key=lambda k: (trucks[k] if trucks_first else 0, distance[k]))
+        plans = sim.routes()[0]
+        return [plans[k] for k in order]
+
+
+def _network(data: dict[str, Any], name: str, device: str) -> list[list[Stop]]:
+    return network_plans(data, name, device)[0]
 
 
 # --- solving ------------------------------------------------------------------------------------

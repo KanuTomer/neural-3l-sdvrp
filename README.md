@@ -23,6 +23,7 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
    - **The published problems:** a reader for Bortfeldt and Yi's 35 instances (download the data yourself; its licence doesn't allow it here). Problems may now give distances as a table, such as real road distances. Every instance is checked to have a solution under the rules.
    - With the rules off, every earlier result is unchanged. [reports/stage5.md](reports/stage5.md) has the details.
 6. **The published benchmark (stage 6).** All three methods on those 35 published problems, checked by a second, independent checker (results below).
+7. **A hybrid test (stage 7).** Does the GA do better when it starts from the network's plans? No (results below).
 
 ## Demo
 Try it online: **[adeadkid-3l-sdvrp-demo.hf.space](https://adeadkid-3l-sdvrp-demo.hf.space)** (a free Hugging Face Space; after a quiet spell it sleeps, and the first visit takes about a minute to wake it). The API is at [/api/docs](https://adeadkid-3l-sdvrp-demo.hf.space/api/docs) there too.
@@ -78,6 +79,21 @@ Every truck in these results was confirmed by the real packer. Times are medians
 - **Not an even contest:** ours is one run each, theirs is the best of ten, on different computers and time limits. On the biggest problems, the clean-up that every method gets does much of the work.
 
 [reports/stage6.md](reports/stage6.md) has every problem, the times and the limits of the comparison.
+
+**Network and GA together**, on the 300 test problems with the five loading rules. Every version gets 30 seconds on one processor thread. Each cell is average trucks / distance:
+
+| | 20 customers, large orders | 20 customers, normal orders | 50 customers, normal orders |
+|---|---|---|---|
+| GA from random plans | 10.96 / 14,563 | 2.73 / 5,531 | 6.01 / 11,543 |
+| GA from savings plans | 10.94 / 14,708 | 2.67 / 5,384 | 6.01 / 10,838 |
+| GA from the network's plans (hybrid) | 10.92 / 14,497 | 2.69 / 5,418 | 6.06 / 10,652 |
+| Savings only, many plans | 11.03 / 14,681 | **2.57 / 5,381** | **5.96** / 10,738 |
+| **Network only, many plans** | **10.89** / 14,529 | 2.72 / 5,420 | 6.02 / 10,536 |
+
+- **The hybrid isn't worth it.** It failed a success rule fixed before the test: it clearly beats the GA with savings plans on only one of the three sets, and never clearly beats the network without the GA.
+- **Cleaning up many plans is what helps.** Compared with cleaning up one plan, as the demo does, it saves the network 0.4–0.9 trucks per problem, and its routes are 4–8% shorter. Savings gains about as much.
+
+[reports/stage7.md](reports/stage7.md) has the full story.
 
 **Fit predictor inside the GA**, on 100 test problems with 50 customers:
 
@@ -150,6 +166,9 @@ python scripts/run_split_test.py --report-only
 
 # Print the published benchmark (needs the authors' data; reports/stage6.md says where to get it)
 python scripts/run_published.py --report-only
+
+# Print the hybrid test (reports/stage7.md)
+python scripts/run_hybrid.py --test --report-only
 
 # Score the network that splits orders on 20 new problems
 python scripts/score_route_model.py --model results/route_L20_split_1h.pt --orders large --problems 20
