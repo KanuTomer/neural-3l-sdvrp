@@ -42,7 +42,7 @@ Or, after the setup below, `python -m app.api`. Then open http://localhost:7860 
 | | |
 |---|---|
 | `GET /api/problems/{kind}/{number}` | A sample problem: `L20` (20 customers, large orders), `R20` or `R50` (20 or 50 customers, normal orders) |
-| `POST /api/solve` | Solve a problem: `{"problem": ..., "method": "network", "split": true}`. The answer has every route and where each box sits in its truck |
+| `POST /api/solve` | Solve a problem: `{"problem": ..., "method": "network", "split": true, "seconds": 5}`. `seconds` is the search time, at most 10. The answer has every route and where each box sits in its truck |
 | `GET /api/methods`, `GET /api/health` | The methods, and whether the server is up |
 
 The demo needs no GPU. Baseline C is left out of it. [reports/stage4.md](reports/stage4.md) describes how it was built and checked.
@@ -64,6 +64,18 @@ The demo needs no GPU. Baseline C is left out of it. [reports/stage4.md](reports
 [reports/stage3.md](reports/stage3.md) has the full story.
 
 Every truck in these results was confirmed by the real packer. Times are medians from one laptop (RTX 4050 GPU). Only the route builder uses the GPU, and it doesn't need one: on the processor alone it gives the same routes, in 0.18 s with splitting.
+
+**The demo's setting**, on the 300 test problems: 5 seconds per method to clean up many plans and keep the best, no loading rules, shortest distance, and any order may be split. Each cell is average distance / trucks:
+
+| | 20 customers, large orders | 20 customers, normal orders | 50 customers, normal orders |
+|---|---|---|---|
+| **Neural route builder** | **10,244** / 7.75 | 4,600 / 2.03 | 7,929 / 4.17 |
+| Savings (classical) | 10,535 / 7.90 | **4,582** / 2.00 | **7,915** / 4.05 |
+| Dissertation's proposed model (GA) | 10,616 / 8.06 | 4,616 / 2.05 | 8,563 / 4.28 |
+
+- **On large orders** the network is still clearly best: 2.6% shorter than savings (±0.5).
+- **On normal orders** it isn't better than savings: 0.4% longer (±0.4) with 20 customers and level with 50 (0.2% longer, ±0.4).
+- **Every method gains from the extra time,** 1–5% on average, and savings gains more than the network. [reports/stage4.md](reports/stage4.md) has the details.
 
 **Published benchmark**, all 35 of Bortfeldt and Yi's problems (5–199 customers, up to 14,230 boxes) with the five loading rules. The goal is fewest trucks, then distance:
 
@@ -91,7 +103,7 @@ Every truck in these results was confirmed by the real packer. Times are medians
 | **Network only, many plans** | **10.89** / 14,529 | 2.72 / 5,420 | 6.02 / 10,536 |
 
 - **The hybrid isn't worth it.** It failed a success rule fixed before the test: it clearly beats the GA with savings plans on only one of the three sets, and never clearly beats the network without the GA.
-- **Cleaning up many plans is what helps.** Compared with cleaning up one plan, as the demo does, it saves the network 0.4–0.9 trucks per problem, and its routes are 4–8% shorter. Savings gains about as much.
+- **Cleaning up many plans is what helps.** Compared with cleaning up one plan, it saves the network 0.4–0.9 trucks per problem, and its routes are 4–8% shorter. Savings gains about as much. The demo now does this too, for 1 to 10 seconds per method. It runs without the loading rules and looks for the shortest distance, so these savings don't carry over to it.
 
 [reports/stage7.md](reports/stage7.md) has the full story.
 
@@ -169,6 +181,9 @@ python scripts/run_published.py --report-only
 
 # Print the hybrid test (reports/stage7.md)
 python scripts/run_hybrid.py --test --report-only
+
+# Print the demo's test averages, against one plan per method
+python scripts/run_demo_test.py --report-only
 
 # Score the network that splits orders on 20 new problems
 python scripts/score_route_model.py --model results/route_L20_split_1h.pt --orders large --problems 20

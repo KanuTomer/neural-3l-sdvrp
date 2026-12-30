@@ -31,9 +31,10 @@ def test_health_methods_and_docs(client):
 def test_a_sample_problem_is_solved(client, method):
     problem = client.get("/api/problems/L20/7").json()
     assert problem["name"] == "L20 #7" and problem["num_customers"] == 20
-    r = client.post("/api/solve", json={"problem": problem, "method": method, "generations": 5})
+    r = client.post("/api/solve", json={"problem": problem, "method": method, "seconds": 0.5})
     assert r.status_code == 200, r.text
     answer = r.json()
+    assert answer["seconds"] < 3 and (answer["gens"] is None) == (method != "proposed")
     assert answer["method"] == method and answer["trucks"] == len(answer["routes"])
     assert sum(len(t["boxes"]) for t in answer["routes"]) == len(problem["boxes"])
     assert answer["network"] == ("route_L20_split_1h" if method == "network" else None)
@@ -41,7 +42,7 @@ def test_a_sample_problem_is_solved(client, method):
 
 def test_whole_orders_only(client):
     problem = generate_instance(8, 5_700_000, orders="large")
-    answer = client.post("/api/solve", json={"problem": problem, "split": False}).json()
+    answer = client.post("/api/solve", json={"problem": problem, "split": False, "seconds": 0.5}).json()
     assert answer["split_customers"] == 0 and all(s["whole_order"] for t in answer["routes"] for s in t["stops"])
     assert "trained on problems with 20 customers, not 8" in answer["notes"][0]
 
@@ -49,8 +50,9 @@ def test_whole_orders_only(client):
 @pytest.mark.parametrize("body, message", [
     ({"problem": {"customers": []}}, "needs"),
     ({"problem": {}, "method": "baseline_c"}, "method"),
-    ({"problem": {}, "generations": 1001}, "generations"),
-    ({"problem": {}, "generations": 0}, "generations"),
+    ({"problem": {}, "seconds": 10.1}, "seconds"),
+    ({"problem": {}, "seconds": 0}, "seconds"),
+    ({"problem": {}, "generations": 200}, "generations"),
     ({"method": "network"}, "problem"),
 ])
 def test_bad_requests_say_what_is_wrong(client, body, message):

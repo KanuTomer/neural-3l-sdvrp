@@ -10,7 +10,7 @@
 !results/route_L20_split_1h.pt
 !results/route_L20_whole_1h.pt
 !results/fit_mlp.npz
-!results/test_split.jsonl
+!results/test_demo.jsonl
 !results/fit_model_small.pt
 !results/fit_baselines.json
 **/__pycache__

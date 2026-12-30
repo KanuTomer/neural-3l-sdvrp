@@ -2,7 +2,7 @@
 
 **Short answer:** no. Starting the genetic algorithm (GA) from the network's plans was no better overall than starting it from plans made by a classical method. It was also no better than using the network without the GA. It failed the success rule I fixed before the test, on the development problems and again on 300 test problems.
 
-**The test did find something useful.** Making many plans, cleaning up each one and keeping the best is much better than cleaning up a single plan, which is what the demo does now. With 30 seconds per problem, the network needed 0.4 to 0.9 fewer trucks on average, and its routes were 4 to 8% shorter. Savings gained about as much, so this is not a win for the network in particular.
+**The test did find something useful.** Making many plans, cleaning up each one and keeping the best is much better than cleaning up a single plan. With 30 seconds per problem, the network needed 0.4 to 0.9 fewer trucks on average, and its routes were 4 to 8% shorter. Savings gained about as much, so this is not a win for the network in particular.
 
 ## The basics
 
@@ -92,7 +92,7 @@ I didn't test the reason directly. The likely one is that the clean-up does most
 
 ## What does help: many plans instead of one
 
-`solve()`, which the demo uses, makes the network's plans, keeps the best one and cleans up only that. Savings makes a single plan. Here are those saved answers from stage 5 against 30 seconds of many plans, on the same 300 test problems:
+`solve()` makes the network's plans, keeps the best one and cleans up only that. Savings makes a single plan. Here are those saved answers from stage 5 against 30 seconds of many plans, on the same 300 test problems:
 
 | | Set | One plan | Many plans, 30 s | Trucks | Distance |
 |---|---|---|---|---|---|
@@ -107,7 +107,7 @@ I didn't test the reason directly. The likely one is that the clean-up does most
 - **The price is time:** 30 seconds instead of about 0.01 to 6 seconds.
 - **Five seconds already gives part of the gain.** On the 60 development problems, the network needed 0.2 to 0.7 fewer trucks than with one plan, and savings 0.4 to 0.6 fewer.
 
-`solve()` and the demo don't do this yet.
+**This is not what the demo would gain.** After this stage, `solve()` and the demo got a search time, so they can clean up many plans too. But the demo runs without the loading rules and looks for the shortest distance. These problems have the rules on and count trucks first.
 
 ## The development run
 
