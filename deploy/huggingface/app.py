@@ -22,10 +22,10 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-NEURAL = ("https://github.com/KanuTomer/neural-3l-sdvrp", "v0.6.0",
+NEURAL = ("https://github.com/KanuTomer/neural-3l-sdvrp", "v0.12.0",
           ["app", "routing3l", "LICENSE"],
           ["results/" + name for name in ("route_R20.pt", "route_R50.pt", "route_L20_split_1h.pt",
-                                          "route_L20_whole_1h.pt", "fit_mlp.npz", "test_split.jsonl")])
+                                          "route_L20_whole_1h.pt", "fit_mlp.npz", "test_demo.jsonl")])
 GA = ("https://github.com/KanuTomer/GA-based-Truck-Loading", "0d8cfa504c40cf31fa53011e3318cca300bd6d3c",
       ["app.py", "truck_loading", "assets", "samples"], [])
 

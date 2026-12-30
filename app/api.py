@@ -20,24 +20,27 @@ from typing import Any, Literal
 import gradio as gr
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app import ui
 from app.pictures import CSS, FONTS, THEME
 from routing3l import __version__
-from routing3l.solve import GAS, KINDS, MAX_BOXES, MAX_CUSTOMERS, MAX_GENS, METHODS, SAMPLES, check_problem, sample_problem, solve, warm_up
+from routing3l.solve import (KINDS, MAX_BOXES, MAX_CUSTOMERS, MAX_SEARCH, METHODS, SAMPLES, SEARCH, check_problem,
+                             sample_problem, solve, warm_up)
 
 MAX_BODY = ui.MAX_FILE  # bytes in one request
-SOLVING_AT_ONCE, WAIT = 2, 30.0  # solves that may run together; seconds a request waits for its turn
+SOLVING_AT_ONCE, WAIT = 2, 30.0  # requests handled together (their searches take turns); seconds a request waits to be one of them
 _turns = threading.BoundedSemaphore(SOLVING_AT_ONCE)
 
 
 class SolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # a misspelt or old field ("generations") gets an error, not silence
     problem: dict[str, Any] = Field(description=f"A depot and 2 to {MAX_CUSTOMERS} customers with up to {MAX_BOXES} boxes each, "
                                                 "in the layout GET /api/problems/{kind}/{number} returns.")
     method: Literal[tuple(METHODS)] = "network"
     split: bool = Field(True, description="May an order be divided between trucks?")
-    generations: int = Field(200, ge=1, le=MAX_GENS, description="Only for the genetic algorithm.")
+    seconds: float = Field(SEARCH, gt=0, le=MAX_SEARCH, description="How long to search. Every method makes many plans in "
+                                                                    "this time and returns the best one.")
 
 
 class Stop(BaseModel):
@@ -68,7 +71,7 @@ class Answer(BaseModel):
     problem: str
     method: str
     split: bool
-    gens: int | None
+    gens: int | None = Field(description="Generations the genetic algorithm started")
     network: str | None = Field(description="The trained network that was used, if any")
     notes: list[str] = Field(description="Ways in which this problem differs from the network's training problems")
     seconds: float = Field(description="Time to solve, without the final check")
@@ -109,7 +112,7 @@ def health() -> dict[str, str]:
 
 @api.get("/api/methods")
 def methods() -> list[dict[str, Any]]:
-    return [{"method": m, "name": name, "uses_generations": m in GAS} for m, name in METHODS.items()]
+    return [{"method": m, "name": name} for m, name in METHODS.items()]
 
 
 @api.get("/api/problems/{kind}/{number}")
@@ -130,7 +133,7 @@ def solve_problem(request: SolveRequest) -> dict[str, Any]:
     if not _turns.acquire(timeout=WAIT):
         raise HTTPException(503, "The server is busy; try again in a minute")
     try:
-        return solve(data, request.method, request.split, request.generations)
+        return solve(data, request.method, request.split, search=request.seconds)
     finally:
         _turns.release()
 

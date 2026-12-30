@@ -8,15 +8,19 @@
 Every method is used the way it was tested in stage 3 (scripts/run_split_test.py), clean-up included:
 with splitting, the version the final test calls "with splitting"; without, the one ending in "+move".
 Only the GAs' number of generations can differ. Every truck is confirmed by the original packer.
+
+With a search time (solve(..., search=5)) a method makes and cleans up many plans until the time is over, and the
+best one is the answer (the idea was tested in stage 7).
 """
 from __future__ import annotations
 
 import random
 import threading
 import time
+from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import torch
 
@@ -39,6 +43,11 @@ METHODS = {"network": "Neural network", "savings": "Savings", "proposed": "Propo
 GAS = ("proposed",)
 MAX_GENS = 1000
 GA_SHARE = 0.5  # with a time limit, the GA may search for half of it; the rest is left for the clean-up
+# With a search time (settings from stage 7): the GA's share of it, how much savings plans vary, after how many
+# generations without a better score the GA starts again, and how many of each start's plans may be cleaned up.
+SEARCH_GA_SHARE, NOISE, PATIENCE, KEEP = 0.75, 0.5, 50, 100
+SEARCH, MAX_SEARCH = 5.0, 10.0  # seconds per method in the demo and the API: the usual time, and the most they allow
+STALE = 20  # stop early after this many rounds in a row without a new plan: a small problem runs out of them
 
 MAX_CUSTOMERS, MAX_BOXES, SMALLEST_BOX = 50, 30, 10.0  # limits for other people's problems (boxes per order; mm)
 # Average order, as a share of the truck: 0.03-0.08 in normal problems and 0.20-0.30 in large ones.
@@ -46,6 +55,9 @@ NORMAL_ORDERS, LARGE_ORDERS, BETWEEN = (0.025, 0.08), (0.20, 0.30), 0.12
 
 # The network's loading check runs on several threads and must not be called twice at the same time.
 _network_lock = threading.Lock()
+# Searches with a fixed time take turns, and the clock starts when a turn does. Side by side in one Python process
+# they slow each other down, and then the answers get worse.
+_search_lock = threading.Lock()
 
 
 # --- problems -----------------------------------------------------------------------------------
@@ -169,14 +181,15 @@ def _load(name: str, device: str) -> RouteNet:
 
 
 @torch.no_grad()
-def network_plans(data: dict[str, Any], name: str, device: str, greedy: bool = True) -> list[list[list[Stop]]]:
+def network_plans(data: dict[str, Any], name: str, device: str, greedy: bool = True,
+                  generator: torch.Generator | None = None) -> list[list[list[Stop]]]:
     """One plan per starting customer, the best first by the problem's own goal. greedy=False samples the stops
-    (with torch's random numbers), so that every call gives other plans."""
+    (with `generator`, or else torch's own random numbers), so that every call gives other plans."""
     with _network_lock:
         model = _load(name, device)
         check = SplitCompiledCheck() if model.split else CompiledCheck()
         fit = MLPCheck(RESULTS / "fit_mlp.npz", device=device)
-        sim, _ = build_routes(model, InstanceBatch([data], device), check, fit, greedy)
+        sim, _ = build_routes(model, InstanceBatch([data], device), check, fit, greedy, generator)
         trucks, distance = sim.trucks[0].tolist(), sim.distance[0].tolist()
         trucks_first = data.get("goal") == "trucks_then_distance"
         order = sorted(range(len(distance)), key=lambda k: (trucks[k] if trucks_first else 0, distance[k]))
@@ -190,34 +203,131 @@ def _network(data: dict[str, Any], name: str, device: str) -> list[list[Stop]]:
 
 # --- solving ------------------------------------------------------------------------------------
 
+def _clean_up(decoder: SplitDecoder, routes: list[list[Stop]], split: bool, deadline: float | None) -> list[list[Stop]]:
+    routes = split_move(decoder, two_opt(decoder.inst, routes), MAX_PARTS if split else 1, deadline)
+    return two_opt(decoder.inst, routes)
+
+
+def _same(routes: list[list[Stop]]) -> frozenset:
+    """Equal for two plans with the same trucks, in whatever order the trucks are listed."""
+    return frozenset(map(tuple, routes))
+
+
+class _Search:
+    """Many plans, each one cleaned up; the best by the problem's own goal is the answer. Stops at `end`
+    (a time.perf_counter() value), but always makes the first round of plans and at least starts on cleaning one."""
+
+    def __init__(self, data: dict[str, Any], split: bool, seed: int, start: float, seconds: float) -> None:
+        self.data, self.split, self.seed = data, split, seed
+        self.end, self.ga_end = start + seconds, start + SEARCH_GA_SHARE * seconds
+        self.decoder = SplitDecoder(Instance(data))
+        self.inst, self.gens = self.decoder.inst, 0
+        self.best: list[list[Stop]] | None = None
+        self.cleaned: set[frozenset] = set()
+
+    def late(self) -> bool:
+        return time.perf_counter() > self.end
+
+    def key(self, routes: list[list[Stop]]) -> tuple[float, ...]:
+        distance = self.decoder.distance(routes)
+        return (len(routes), distance) if self.inst.goal == "trucks_then_distance" else (distance, len(routes))
+
+    def run(self, rounds: Iterator[list[list[list[Stop]]]]) -> list[list[Stop]]:
+        stale = 0
+        for plans in rounds:
+            before = len(self.cleaned)
+            for routes in plans:
+                if self.best is not None and self.late():
+                    return self.best
+                if (same := _same(routes)) in self.cleaned:
+                    continue
+                self.cleaned.add(same)
+                routes = _clean_up(self.decoder, routes, self.split, self.end)
+                if self.best is None or self.key(routes) < self.key(self.best):
+                    self.best = routes
+            stale = 0 if len(self.cleaned) > before else stale + 1
+            if stale == STALE or self.late():
+                break
+        return self.best
+
+    # Rounds of plans, each round best first. The network and savings begin with the plan solve() makes without a
+    # search time, so if there is time to clean up that one, the answer can't be worse than without a search.
+
+    def network(self, name: str, device: str) -> Iterator[list]:
+        generator = torch.Generator(device).manual_seed(self.seed)
+        yield network_plans(self.data, name, device)
+        while True:
+            yield network_plans(self.data, name, device, False, generator)
+
+    def savings(self) -> Iterator[list]:
+        rng = random.Random(self.seed)
+        yield [savings(self.inst)]
+        while True:
+            plans = []
+            for _ in self.inst.customer_ids:
+                if self.late():
+                    break
+                plans.append(savings(self.inst, NOISE, rng))
+            yield sorted(plans, key=self.key)
+
+    def ga(self) -> Iterator[list]:
+        """One round: the best plans of as many starts as fit in the GA's share of the time."""
+        pool: dict[frozenset, list[list[Stop]]] = {}
+        starts = stale = 0
+        while not starts or (stale < STALE and time.perf_counter() < self.ga_end):
+            found = run_proposed(self.data, GAConfig(gens=1_000_000, seed=1000 * self.seed + starts),
+                                 SplitDecoder if self.split else WholeDecoder, self.ga_end, plain=True, keep=KEEP,
+                                 patience=PATIENCE)
+            before = len(pool)
+            for routes in found["plans"]:
+                pool.setdefault(_same(routes), routes)
+            starts, stale = starts + 1, 0 if len(pool) > before else stale + 1
+            self.gens += len(found["history"])
+        yield sorted(pool.values(), key=self.key)
+
+
 def solve(data: dict[str, Any], method: str, split: bool = True, gens: int = 200, seed: int = 42,
-          device: str = "cpu", limit: float | None = None) -> dict[str, Any]:
+          device: str = "cpu", limit: float | None = None, search: float | None = None) -> dict[str, Any]:
     """`data` must come from sample_problem, check_problem or the generator. gens and seed are only for
-    the GAs. "seconds" is the search and its clean-up, without the final check. limit: after this many seconds
-    the clean-up stops where it is (stage 6; the network's and savings' own routes are always finished first, and
-    a GA stops after half the time). "gens" in the answer is the number of generations started."""
+    the GAs, unless there is a search time. "seconds" is the search and its clean-up, without the final check.
+    "gens" in the answer is the number of generations started.
+
+    limit: after this many seconds the clean-up stops where it is (stage 6; the network's and savings' own routes
+    are always finished first, and a GA stops after half the time).
+
+    search: spend this many seconds on many plans instead of one (see _Search). Then `seed` counts for every method
+    and `gens` for none. How many plans fit in the time depends on the computer, so answers can differ a little
+    from run to run. Making one round of plans can't be stopped halfway, so it may take slightly longer.
+    Searches in the same process wait for each other; "seconds" doesn't count the waiting."""
     if method not in METHODS:
         raise ValueError(f"Unknown method {method!r}; choose from {', '.join(METHODS)}")
     if method in GAS and not 1 <= gens <= MAX_GENS:
         raise ValueError(f"The number of generations must be between 1 and {MAX_GENS}")
+    if search is not None and (limit is not None or not 0 < search < float("inf")):
+        raise ValueError("The search time must be above 0 seconds, and can't be combined with a limit")
     original, network, notes = Instance(data), None, []
-    start = time.perf_counter()
-    trips, data = direct_trips(original)  # stage 5: orders too big for one truck go out in full trucks first
-    inst = Instance(data)
-    if method == "network":
-        network, notes = choose_network(inst, split)
-        routes = _network(data, network, device)
-    elif method == "savings":
-        routes = savings(inst)
-    else:
-        config, decoder = GAConfig(gens=gens, seed=seed), SplitDecoder if split else WholeDecoder
-        found = run_proposed(data, config, decoder, None if limit is None else start + GA_SHARE * limit)
-        routes, gens = found["routes"], len(found["history"])
-    routes = split_move(SplitDecoder(inst), two_opt(inst, routes), MAX_PARTS if split else 1,
-                        None if limit is None else start + limit)
-    routes = two_opt(inst, routes)
-    routes = with_trips(trips, inst, routes)
-    seconds = time.perf_counter() - start
+    with _search_lock if search is not None else nullcontext():
+        start = time.perf_counter()
+        trips, data = direct_trips(original)  # stage 5: orders too big for one truck go out in full trucks first
+        inst = Instance(data)
+        if method == "network":
+            network, notes = choose_network(inst, split)
+        if search is not None:
+            many = _Search(data, split, seed, start, search)
+            routes = many.run(many.network(network, device) if network else many.savings() if method == "savings" else many.ga())
+            gens = many.gens
+        elif method == "network":
+            routes = _network(data, network, device)
+        elif method == "savings":
+            routes = savings(inst)
+        else:
+            config, decoder = GAConfig(gens=gens, seed=seed), SplitDecoder if split else WholeDecoder
+            found = run_proposed(data, config, decoder, None if limit is None else start + GA_SHARE * limit)
+            routes, gens = found["routes"], len(found["history"])
+        if search is None:
+            routes = _clean_up(SplitDecoder(inst), routes, split, None if limit is None else start + limit)
+        routes = with_trips(trips, inst, routes)
+        seconds = time.perf_counter() - start
 
     inst = original
     checked = evaluate_solution(inst, routes, allow_split=split or bool(trips))

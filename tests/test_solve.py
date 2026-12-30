@@ -2,25 +2,27 @@
 
 import copy
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from routing3l.instances import CONTAINER, Instance, generate_instance
+from routing3l.instances import CONTAINER, Instance, generate_instance, make_realistic
 from routing3l.packer import validate_placements
 from routing3l.solution import evaluate_solution
-from routing3l.solve import METHODS, check_problem, choose_network, sample_problem, solve
+from routing3l.solve import METHODS, _Search, check_problem, choose_network, sample_problem, solve
 
 
 def small(customers=6, orders="large", seed=5_400_000):
     return generate_instance(customers, seed, orders=orders)
 
 
+@pytest.mark.parametrize("search", [None, 0.5])
 @pytest.mark.parametrize("split", [True, False])
 @pytest.mark.parametrize("method", METHODS)
-def test_every_answer_delivers_every_box_once_inside_its_truck(method, split):
+def test_every_answer_delivers_every_box_once_inside_its_truck(method, split, search):
     data = small(10)
-    answer = solve(data, method, split, gens=5)
+    answer = solve(data, method, split, gens=5, search=search)
     json.dumps(answer)  # the API sends it as JSON
     stops = [[(s["customer"], tuple(s["boxes"])) for s in r["stops"]] for r in answer["routes"]]
     again = evaluate_solution(Instance(data), stops, allow_split=split)
@@ -63,6 +65,64 @@ def test_requests_at_the_same_time_get_the_usual_answers():
     usual = [solve(p, "network")["routes"] for p in problems]
     with ThreadPoolExecutor(8) as pool:
         assert list(pool.map(lambda p: solve(p, "network")["routes"], problems)) == usual
+
+
+@pytest.mark.parametrize("rules", [False, True])
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("method", ["network", "savings"])
+def test_a_search_is_never_worse_than_one_plan_and_keeps_to_its_time(method, split, rules):
+    better = 0
+    for seed in range(3):
+        data = generate_instance(15, 5_410_000 + seed, orders="large")
+        data = make_realistic(data) if rules else data  # with the rules the goal is trucks first
+        one, many = solve(data, method, split), solve(data, method, split, search=1.0)
+        assert many["seconds"] < 4
+        key = ("trucks", "total_distance") if rules else ("total_distance",)
+        one, many = ([a[k] for k in key] for a in (one, many))
+        assert many[:-1] < one[:-1] or (many[:-1] == one[:-1] and many[-1] <= one[-1] + 1e-6)
+        better += many != pytest.approx(one)
+    assert better  # and on most problems it does find something better
+
+
+def test_the_ga_uses_the_search_time_and_not_the_generations():
+    solve(small(), "proposed", gens=1)  # compile first
+    answer = solve(small(15), "proposed", gens=1, search=1.0)
+    assert answer["gens"] > 1 and 0.7 < answer["seconds"] < 4
+
+
+def test_searches_at_the_same_time_take_turns():
+    solve(small(), "proposed", gens=1)  # compile first
+    start = time.perf_counter()
+    with ThreadPoolExecutor(3) as pool:
+        answers = list(pool.map(lambda m: solve(small(15), m, search=1.0), METHODS))
+    assert all(a["seconds"] < 2 for a in answers)  # each has its own second to itself
+    assert time.perf_counter() - start > 2.5
+
+
+@pytest.mark.parametrize("method", ["network", "savings"])
+def test_later_rounds_bring_new_plans_and_the_same_ones_for_the_same_seed(method):
+    def rounds(seed):
+        many = _Search(small(12), True, seed, time.perf_counter(), 1000)
+        source = many.network("route_L20_split_1h", "cpu") if method == "network" else many.savings()
+        return [next(source) for _ in range(3)]
+
+    first, again, other = rounds(1), rounds(1), rounds(2)
+    assert first == again and first[0] == other[0] and first[1:] != other[1:]
+    assert first[1] != first[2]
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_small_problem_stops_when_it_has_no_new_plans(method):
+    start = time.perf_counter()
+    assert solve(check_problem(small(2)), method, search=60)["trucks"] >= 1
+    assert time.perf_counter() - start < 30
+
+
+@pytest.mark.parametrize("wrong", [{"search": 0}, {"search": -1}, {"search": float("nan")}, {"search": float("inf")},
+                                   {"search": 1, "limit": 1}])
+def test_bad_search_times_are_refused(wrong):
+    with pytest.raises(ValueError, match="search time"):
+        solve(small(), "savings", **wrong)
 
 
 @pytest.mark.parametrize("customers", [2, 3])

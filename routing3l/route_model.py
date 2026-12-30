@@ -121,13 +121,13 @@ class Encoded:
 
 
 def build_routes(model: RouteNet, batch: InstanceBatch, check: LoadCheck, fit: MLPCheck,
-                 greedy: bool) -> tuple[RouteSimulator, torch.Tensor]:
+                 greedy: bool, generator: torch.Generator | None = None) -> tuple[RouteSimulator, torch.Tensor]:
     """Solve each instance N times, the k-th time starting with customer k.
 
     A model made with split=True may split orders; it needs one of the Split checks.
     `check` decides what really fits; `fit` is only the tiny network behind the P(fit) input.
-    greedy: always take the most likely stop; otherwise sample. Returns the finished simulator
-    and the log-probability of each rollout's choices [B, N] (the forced first stop isn't counted).
+    greedy: always take the most likely stop; otherwise sample, with `generator` if given. Returns the
+    finished simulator and the log-probability of each rollout's choices [B, N] (the forced first stop isn't counted).
     """
     sim = (SplitSimulator if model.split else RouteSimulator)(batch, batch.N, check)
     enc = model.encode(batch)
@@ -138,7 +138,7 @@ def build_routes(model: RouteNet, batch: InstanceBatch, check: LoadCheck, fit: M
         if greedy:
             action = logp.argmax(-1)
         else:
-            action = torch.multinomial(logp.detach().exp().flatten(0, 1), 1).view(batch.B, batch.N)
+            action = torch.multinomial(logp.detach().exp().flatten(0, 1), 1, generator=generator).view(batch.B, batch.N)
         total = total + logp.gather(-1, action[..., None]).squeeze(-1)
         with torch.no_grad():
             sim.step(action)
