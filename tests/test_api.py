@@ -40,6 +40,21 @@ def test_a_sample_problem_is_solved(client, method):
     assert answer["network"] == ("route_L20_split_1h" if method == "network" else None)
 
 
+def test_loading_rules(client):
+    plain, ruled = (client.get("/api/problems/L20/7", params=p).json() for p in ({}, {"rules": True}))
+    assert "rules" not in plain and ruled["container"]["max_weight"] == 3500
+
+    def post(problem, rules):
+        r = client.post("/api/solve", json={"problem": problem, "method": "savings", "rules": rules, "seconds": 0.5})
+        assert r.status_code == 200, r.text
+        return r.json()
+    answer, weight = post(ruled, True), {b["box_id"]: b["weight"] for b in ruled["boxes"]}
+    assert answer["notes"] == [] and all(sum(weight[b["box_id"]] for b in t["boxes"]) <= 3500.01 for t in answer["routes"])
+    assert answer["trucks"] > post(plain, False)["trucks"]  # the rules cost trucks
+    assert "switched off" in post(ruled, False)["notes"][0]
+    assert "count as 0 kg" in post(plain, True)["notes"][0]
+
+
 def test_whole_orders_only(client):
     problem = generate_instance(8, 5_700_000, orders="large")
     answer = client.post("/api/solve", json={"problem": problem, "split": False, "seconds": 0.5}).json()
@@ -53,6 +68,7 @@ def test_whole_orders_only(client):
     ({"problem": {}, "seconds": 10.1}, "seconds"),
     ({"problem": {}, "seconds": 0}, "seconds"),
     ({"problem": {}, "generations": 200}, "generations"),
+    ({"problem": {}, "rules": "maybe"}, "rules"),
     ({"method": "network"}, "problem"),
 ])
 def test_bad_requests_say_what_is_wrong(client, body, message):

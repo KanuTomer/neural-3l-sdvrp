@@ -132,14 +132,21 @@ WAITING = ('<div class="stage"><div class="loader" aria-hidden="true"><i></i><i>
            '<p>The routes and the loaded trucks appear here when every method has finished.</p></div>')
 
 
+def rank(answer: dict[str, Any], trucks_first: bool) -> tuple[int, float]:
+    """Smaller is better."""
+    return (answer["trucks"] if trucks_first else 0), answer["total_distance"]
+
+
 def result_table(answers: dict[str, dict[str, Any]], waiting: list[str] = (),
-                 usual: dict[str, float] | None = None) -> str:
-    """One row per method: this problem's distance, a bar from zero, and the test average beside it."""
+                 usual: dict[str, tuple[float, float]] | None = None, trucks_first: bool = False) -> str:
+    """One row per method: this problem's distance, a bar from zero, and the test averages (distance, trucks) beside it.
+    trucks_first: the best answer has the fewest trucks, and the distance only decides between equals."""
     if not answers and not waiting:
         return '<p class="empty">Choose a problem and press Solve.</p>'
-    best = min((a["total_distance"] for a in answers.values()), default=0)
+    fewest, best = min((rank(a, trucks_first) for a in answers.values()), default=(0, 0))
+    word = "best" if trucks_first else "shortest"
     top = max((a["total_distance"] for a in answers.values()), default=1)
-    head = ["Method", "", "Distance", "Against shortest", "Trucks", "Split orders", "Time"]
+    head = ["Method", "", "Distance", f"Against {word}", "Trucks", "Split orders", "Time"]
     if usual:
         head.insert(3, "Test average")
     classes = ["", "bar", "num", "num", "num", "num split", "num time"]
@@ -149,14 +156,16 @@ def result_table(answers: dict[str, dict[str, Any]], waiting: list[str] = (),
     for m in METHODS:
         if m in answers:
             a = answers[m]
-            longer = a["total_distance"] / best - 1
+            more, longer = rank(a, trucks_first)[0] - fewest, a["total_distance"] / best - 1
+            first = not more and longer < 1e-9
+            behind = f"+{more} truck{'s' if more > 1 else ''}" if more else f"+{longer:.1%}"
             cells = [f'<span class="name">{METHODS[m]}</span>',
                      f'<span class="bar"><i style="width:{100 * a["total_distance"] / top:.1f}%"></i></span>',
                      f'<span class="distance">{a["total_distance"]:,.0f}</span>',
-                     f'<span class="num">{("shortest so far" if waiting else "shortest") if longer < 1e-9 else f"+{longer:.1%}"}</span>',
+                     f'<span class="num">{word + " so far" * bool(waiting) if first else behind}</span>',
                      f'<span class="num">{a["trucks"]}</span>', f'<span class="num split">{a["split_customers"]}</span>',
                      f'<span class="num time">{a["seconds"]:.2f} s</span>']
-            kind = "best" if longer < 1e-9 and not waiting else ""
+            kind = "best" if first and not waiting else ""
         elif m in waiting:
             cells = [f'<span class="name">{METHODS[m]}</span>', '<span class="bar"><i></i></span>',
                      f'<span class="num">{"solving…" if m == waiting[0] else "waiting"}</span>', *['<span></span>'] * 4]
@@ -164,7 +173,8 @@ def result_table(answers: dict[str, dict[str, Any]], waiting: list[str] = (),
         else:
             continue
         if usual:
-            cells.insert(3, f'<span class="num usual">{usual[m]:,.0f}</span>')
+            distance, trucks = usual[m]
+            cells.insert(3, f'<span class="num usual">{distance:,.0f}{f"<br>{trucks:.2f} trucks" if trucks_first else ""}</span>')
         rows.append(f'<div class="{kind}">{"".join(cells)}</div>')
     notes = [f"{METHODS[a['method']]}: {escape(n)}" for a in answers.values() for n in a["notes"]]
     return f'<div class="board{" averages" if usual else ""}">{"".join(rows)}</div>' + "".join(f'<p class="warning">{n}</p>' for n in notes)

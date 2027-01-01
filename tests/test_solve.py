@@ -4,11 +4,12 @@ import copy
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
 import pytest
 
 from routing3l.instances import CONTAINER, Instance, generate_instance, make_realistic
-from routing3l.packer import validate_placements
+from routing3l.packer import GENDREAU, validate_placements, validate_rules
 from routing3l.solution import evaluate_solution
 from routing3l.solve import METHODS, _Search, check_problem, choose_network, sample_problem, solve
 
@@ -71,12 +72,12 @@ def test_requests_at_the_same_time_get_the_usual_answers():
 @pytest.mark.parametrize("split", [True, False])
 @pytest.mark.parametrize("method", ["network", "savings"])
 def test_a_search_is_never_worse_than_one_plan_and_keeps_to_its_time(method, split, rules):
-    better = 0
+    better, search = 0, 3.0 if rules else 1.0  # with the rules, cleaning up one plan can take most of a second
     for seed in range(3):
         data = generate_instance(15, 5_410_000 + seed, orders="large")
         data = make_realistic(data) if rules else data  # with the rules the goal is trucks first
-        one, many = solve(data, method, split), solve(data, method, split, search=1.0)
-        assert many["seconds"] < 4
+        one, many = solve(data, method, split), solve(data, method, split, search=search)
+        assert many["seconds"] < search + 3
         key = ("trucks", "total_distance") if rules else ("total_distance",)
         one, many = ([a[k] for k in key] for a in (one, many))
         assert many[:-1] < one[:-1] or (many[:-1] == one[:-1] and many[-1] <= one[-1] + 1e-6)
@@ -174,6 +175,82 @@ def test_check_problem_says_what_is_wrong(bad, message):
     bad(data)
     with pytest.raises(ValueError, match=message):
         check_problem(data)
+
+
+def test_sample_problems_with_rules_are_the_same_problems_with_weights_and_fragile_boxes():
+    for kind in ("L20", "R20", "R50"):
+        plain, ruled = sample_problem(kind, 4), sample_problem(kind, 4, rules=True)
+        assert ruled == make_realistic(plain) and ruled["customers"] == plain["customers"]
+        assert [{k: b[k] for k in plain["boxes"][0]} for b in ruled["boxes"]] == plain["boxes"]
+        assert Instance(ruled).rules == GENDREAU and ruled["goal"] == "trucks_then_distance"
+        assert "rules" not in plain and "weight" not in plain["boxes"][0]
+
+
+def test_a_downloaded_problem_with_rules_can_be_checked_with_and_without_them():
+    data = json.loads(json.dumps(sample_problem("L20", 4, rules=True)))
+    with_rules, without = check_problem(data, rules=True), check_problem(data)
+    assert with_rules["notes"] == []
+    assert all(with_rules[k] == data[k] for k in ("name", "container", "customers", "boxes", "rules", "goal"))
+    assert without.pop("notes") == ["This problem comes with loading rules, but they were switched off."]
+    assert without == check_problem(sample_problem("L20", 4))  # nothing else of the rules is left
+
+
+def test_missing_weights_and_fragility_are_noted():
+    data = small()
+    data["boxes"][0] |= {"weight": 12, "fragile": True}
+    clean, n = check_problem(data, rules=True), len(data["boxes"])
+    assert clean["boxes"] == data["boxes"]
+    assert [note.split(",")[0] for note in clean["notes"]] == [f'{n - 1} of {n} boxes have no "{k}"' for k in ("weight", "fragile")]
+    assert check_problem(clean, rules=True) == clean  # so a download can be uploaded again
+
+
+@pytest.mark.parametrize("bad, message", [
+    (change(["container", "max_weight"], 9000), "Only one weight limit"),
+    (change(["container", "L"], 5000.0), "Only one truck size"),
+    (change(["container"], None), "Only one truck size"),
+    (change(["boxes", 0, "weight"], -1), "weight of box"),
+    (change(["boxes", 0, "weight"], 3501), "weight of box"),
+    (change(["boxes", 0, "weight"], "5"), "weight of box"),
+    (change(["boxes", 0, "fragile"], 1), "must be true or false"),
+    (lambda d: d["boxes"][0].update(length=100, width=100, height=1900), "fits no empty truck under the loading rules"),
+])
+def test_check_problem_with_rules_says_what_is_wrong(bad, message):
+    data = copy.deepcopy(small())
+    bad(data)
+    with pytest.raises(ValueError, match=message):
+        check_problem(data, rules=True)
+
+
+@pytest.mark.parametrize("customers, each, size, message", [
+    (50, 11, 600, "at most 500 boxes"), (21, 10, 100, "more than 200 could share one truck"),
+    (50, 10, 600, None), (20, 10, 100, None), (50, 30, 100, "at most 500 boxes")])
+def test_with_rules_fewer_boxes_are_allowed(customers, each, size, message):
+    ids = {c: [f"{c}_{k}" for k in range(each)] for c in range(1, customers + 1)}
+    data = {"customers": [{"customer_id": c, "x": 1, "y": 1, "assigned_boxes": ids.get(c, [])} for c in range(customers + 1)],
+            "boxes": [{"box_id": i, "length": size, "width": size, "height": size} for own in ids.values() for i in own]}
+    with pytest.raises(ValueError, match=message) if message else nullcontext():
+        check_problem(data, rules=True)
+    if size == 100:
+        check_problem(data)  # without the rules there is no such limit
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("method", METHODS)
+def test_checked_problems_are_solved_by_the_rules_even_when_an_order_needs_two_trucks(method, split):
+    data = small(5)
+    heavy = data["customers"][1]["assigned_boxes"]
+    for b in data["boxes"]:
+        b |= {"weight": 5000 / len(heavy) if b["box_id"] in heavy else 20, "fragile": b["box_id"].endswith("0")}
+    problem = check_problem(data, rules=True)
+    answer = solve(problem, method, split, search=0.5)
+    by_id, seen = {b["box_id"]: b for b in data["boxes"]}, []
+    for truck in answer["routes"]:
+        visit = {s["customer"]: i for i, s in enumerate(truck["stops"])}
+        placed = [{**p, "stop": visit[p["customer"]]} for p in truck["boxes"]]
+        assert not validate_rules(placed, problem["container"], GENDREAU, data["boxes"])
+        assert sum(by_id[p["box_id"]]["weight"] for p in placed) <= 3500
+        seen += [p["box_id"] for p in placed]
+    assert sorted(seen) == sorted(by_id) and answer["direct_trips"] >= 1
 
 
 @pytest.mark.parametrize("data", [None, [], "x", {}])

@@ -4,7 +4,7 @@ Click or point at a route on the map (or a truck button under it) to pick a truc
 other routes fade. The 3D view then loads that truck: the boxes fly in one by one, in the order the packer placed
 them, as in the dissertation demo (GA-based-Truck-Loading@0d8cfa5, truck_loading/visualization/viewer.py), whose
 look this page also borrows. A slider, play, replay and speed control the loading; clicking a box or a stop picks
-out that customer's order.
+out that customer's order. With the loading rules, fragile boxes are striped and every truck shows its weight.
 
 The explorer is a separate page in an iframe, the only place the app may run scripts. Names from an uploaded file
 are only ever shown as plain text, and the iframe is sandboxed. Three.js is loaded from unpkg.com, so the 3D half
@@ -60,6 +60,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--amber); out
 #scene canvas { display: block; }
 #message { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--muted); }
 #info { position: absolute; left: 12px; right: 12px; bottom: 8px; color: var(--muted); pointer-events: none; }
+[hidden] { display: none !important; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 14px 4px; }
 .controls label { display: flex; align-items: center; gap: 8px; flex: 1 1 180px; color: var(--muted); }
 input[type=range] { flex: 1; accent-color: var(--teal); }
@@ -79,6 +80,7 @@ input[type=range] { flex: 1; accent-color: var(--teal); }
 <section aria-label="The chosen truck in 3D">
   <header><h2 id="truck"></h2><p id="facts"></p></header>
   <div id="scene"><div id="message">Loading the 3D view…</div><div id="info"></div></div>
+  <div class="key" id="fragile" hidden><span><b style="background:repeating-linear-gradient(45deg,#dfe7ec 0 2px,#46535c 2px 4px)"></b>Striped: fragile. Only fragile boxes may stand on it.</span></div>
   <div class="controls">
     <button id="play">Play</button><button id="replay">Replay</button>
     <span role="group" aria-label="Speed"><button class="speed" data-speed="1" aria-pressed="true">1×</button> <button class="speed" data-speed="2">2×</button> <button class="speed" data-speed="4">4×</button></span>
@@ -169,6 +171,8 @@ const STAGGER = 0.09, FLIGHT = 0.7;  // seconds between boxes, and for one box t
 let route, chosen = null, elapsed = 0, playing = false, speed = 1, last = 0;
 let three = null;  // filled in once Three.js has loaded
 const endOf = n => n ? (n - 1) * STAGGER + FLIGHT : 0;  // when box n has landed
+const kg = w => Math.round(w).toLocaleString('en');
+$('fragile').hidden = data.maxWeight === null;
 const landed = () => route.boxes.filter((b, i) => elapsed >= i * STAGGER + FLIGHT).length;
 
 function pickTruck(i) {
@@ -178,7 +182,8 @@ function pickTruck(i) {
   route = data.routes[i];
   chosen = null;
   $('truck').textContent = `Truck ${i + 1} of ${data.routes.length}`;
-  $('facts').textContent = `${route.stops.length} stops, ${route.boxes.length} boxes, ${Math.round(route.fill * 100)}% full`;
+  $('facts').textContent = `${route.stops.length} stops, ${route.boxes.length} boxes, ${Math.round(route.fill * 100)}% full`
+    + (data.maxWeight === null ? '' : `, ${kg(route.weight)} of ${kg(data.maxWeight)} kg`);
   $('stops').replaceChildren(...route.stops.map((s, k) => {
     const b = document.createElement('button'), dot = document.createElement('i'), small = document.createElement('small');
     dot.style.background = stopColour(k, route.stops.length);
@@ -270,6 +275,16 @@ try {
   label(`${H.toFixed(1)} m`, -L / 2 - 0.3, 0, W / 2);
 
   let yaw = -0.5, pitch = 0.35, meshes = [];
+  const c = document.createElement('canvas'), g = c.getContext('2d');  // stripes, in the colour of the box
+  c.width = c.height = 128;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 128, 128);
+  g.strokeStyle = '#6e6e6e'; g.lineWidth = 11;
+  for (let x = -128; x < 256; x += 32) { g.beginPath(); g.moveTo(x, 140); g.lineTo(x + 152, -12); g.stroke(); }
+  const stripes = new THREE.CanvasTexture(c);
+  stripes.colorSpace = THREE.SRGBColorSpace;
+  stripes.wrapS = stripes.wrapT = THREE.RepeatWrapping;
+  stripes.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const TILE = 0.4;  // metres of box that one copy of the stripes covers, so they are equally wide on every box
   const ease = t => 1 - Math.pow(1 - t, 3);
   const render = () => { truck.rotation.set(pitch, yaw, 0, 'XYZ'); renderer.render(scene, camera); };
   three = {
@@ -279,9 +294,14 @@ try {
       const index = new Map(route.stops.map((s, k) => [s.customer, k]));
       meshes = route.boxes.map((b, i) => {  // the packer's z is up; here y is up
         const g = new THREE.BoxGeometry(b.l * M, b.h * M, b.w * M);
+        const faces = [[b.w, b.h], [b.l, b.w], [b.l, b.h]], uv = g.attributes.uv;  // pairs of faces, 4 corners each
+        for (let k = 0; k < uv.count; k++) {
+          const [across, up] = faces[Math.floor(k / 8)];
+          uv.setXY(k, uv.getX(k) * across * M / TILE, uv.getY(k) * up * M / TILE);
+        }
         const [h, s, l] = hsl(index.get(b.customer), route.stops.length);
         const paint = new THREE.Color().setHSL(h / 360, s / 100, l / 100, THREE.SRGBColorSpace);
-        const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: paint, roughness: 0.6, metalness: 0.05, transparent: true }));
+        const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: paint, map: b.fragile ? stripes : null, roughness: 0.6, metalness: 0.05, transparent: true }));
         m.add(new THREE.LineSegments(new THREE.EdgesGeometry(g), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 })));
         // Each box lands where the packer put it, after flying in from above the open back of the truck.
         m.userData = { box: b, end: new THREE.Vector3((b.x + b.l / 2) * M - L / 2, (b.z + b.h / 2) * M - H / 2, (b.y + b.w / 2) * M - W / 2),
@@ -342,7 +362,8 @@ try {
     if (!hit) return choose(null);
     const b = hit.object.userData.box;
     choose(b.customer);
-    $('info').textContent = `Customer ${b.customer}, box ${b.box_id}: ${Math.round(b.l)} × ${Math.round(b.w)} × ${Math.round(b.h)} mm as loaded`;
+    $('info').textContent = `Customer ${b.customer}, box ${b.box_id}: ${Math.round(b.l)} × ${Math.round(b.w)} × ${Math.round(b.h)} mm as loaded`
+      + (data.maxWeight === null ? '' : `, ${b.weight.toLocaleString('en', { maximumSignificantDigits: 3 })} kg${b.fragile ? ', fragile' : ''}`);
   };
   three.build();
   resize();
@@ -355,9 +376,18 @@ try {
 </script></body></html>"""
 
 
+def _with_goods(routes: list[dict[str, Any]], problem: dict[str, Any]) -> list[dict[str, Any]]:
+    """The routes with every box's weight and fragility, and every truck's weight."""
+    goods = {b["box_id"]: {"weight": b.get("weight", 0), "fragile": b.get("fragile", False)} for b in problem["boxes"]}
+    return [{**r, "weight": sum(goods[b["box_id"]]["weight"] for b in r["boxes"]),
+             "boxes": [{**b, **goods[b["box_id"]]} for b in r["boxes"]]} for r in routes]
+
+
 def viewer(problem: dict[str, Any], answer: dict[str, Any]) -> str:
-    data = {"method": METHODS[answer["method"]], "total": answer["total_distance"], "truck": CONTAINER,
-            "grid": GRID, "edge": 60, "routes": answer["routes"],
+    rules = problem.get("rules") is not None
+    data = {"maxWeight": problem["container"]["max_weight"] if rules else None,
+            "method": METHODS[answer["method"]], "total": answer["total_distance"], "truck": CONTAINER,
+            "grid": GRID, "edge": 60, "routes": _with_goods(answer["routes"], problem) if rules else answer["routes"],
             "customers": [{"id": c["customer_id"], "x": c["x"], "y": c["y"], "boxes": len(c["assigned_boxes"])}
                           for c in problem["customers"]],
             "orders": {c["customer_id"]: len(c["assigned_boxes"]) for c in problem["customers"][1:]}}

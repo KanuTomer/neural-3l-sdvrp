@@ -107,7 +107,7 @@ I didn't test the reason directly. The likely one is that the clean-up does most
 - **The price is time:** 30 seconds instead of about 0.01 to 6 seconds.
 - **Five seconds already gives part of the gain.** On the 60 development problems, the network needed 0.2 to 0.7 fewer trucks than with one plan, and savings 0.4 to 0.6 fewer.
 
-**This is not what the demo would gain.** After this stage, `solve()` and the demo got a search time, so they can clean up many plans too. But the demo runs without the loading rules and looks for the shortest distance. These problems have the rules on and count trucks first.
+**This is not what the demo would gain.** After this stage, `solve()` and the demo got a search time, so they can clean up many plans too. But unless its loading rules switch (version 0.13.0) is on, the demo runs without the rules and looks for the shortest distance. These problems have the rules on and count trucks first.
 
 ## The development run
 

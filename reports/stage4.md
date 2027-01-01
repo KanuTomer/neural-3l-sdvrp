@@ -96,3 +96,46 @@ The stage 3 report said the network "also needs a GPU" to solve problems. That w
 - **The online demo will gain less.** Its server is roughly 2 to 4 times slower than this laptop, so fewer plans fit in the same time.
 
 `python scripts/run_demo_test.py --report-only` prints these numbers from the saved runs.
+
+## 8. Version 0.13.0: a switch for the loading rules
+The page has a checkbox, "Realistic loading rules", and the API a field, `rules`. Both are off unless you turn them on. They add the five rules of [stage 5](stage5.md): at most 3,500 kg per truck, unloading order, upright boxes, 75% support from below, and only fragile boxes on fragile ones. With the rules, the best answer is the one with the fewest trucks, and distance decides between equals. Without them, every answer is the same as before.
+
+- **Sample problems** keep their customers and boxes and get weights and fragile boxes.
+- **Your own files** may give each box a `weight` in kg and `fragile`. Without them a box counts as 0 kg and not fragile, and the page says so. An order may be too big for one truck; full trucks then go to that customer first.
+- **The 3D view** stripes fragile boxes and shows each truck's weight.
+- **Limits with the rules:** at most 500 boxes, and at most 200 that could share one truck by volume. Under the rules the time grows steeply with the boxes in one truck: a file with 1,500 tiny boxes took 2 minutes for one method. Near the limits the slowest run took 19 seconds instead of 5. All 9,000 sample problems tried are within the limits.
+
+**The test.** The same 300 problems and 5 seconds per method as in section 7, one processor thread per run (each run got at least 95% of it). The longest search took 5.63 s. 360 of the 1,800 answers, 20 from each case, were loaded again by the original packer and checked against every rule; all passed. Each cell is average trucks / distance. "Against the network" counts the problems on which the method was better / the same / worse than the network, by trucks and then distance:
+
+| Orders may be split | | Without rules | With rules | Against the network |
+|---|---|---|---|---|
+| 20 customers, large orders | Network | 7.75 / 10,244 | **11.12** / 14,760 | |
+| | Savings | 7.90 / 10,535 | 11.29 / 14,956 | 30 / 0 / 70 |
+| | GA | 8.06 / 10,616 | 11.60 / 15,786 | 8 / 0 / 92 |
+| 20 customers, normal orders | Network | 2.03 / 4,600 | 2.84 / 5,461 | |
+| | Savings | 2.00 / 4,582 | **2.71** / 5,437 | 58 / 19 / 23 |
+| | GA | 2.05 / 4,616 | 2.83 / 5,765 | 14 / 8 / 78 |
+| 50 customers, normal orders | Network | 4.17 / 7,929 | 6.29 / 10,835 | |
+| | Savings | 4.05 / 7,915 | **6.17** / 10,946 | 48 / 0 / 52 |
+| | GA | 4.28 / 8,563 | 6.32 / 12,341 | 14 / 0 / 86 |
+
+| Whole orders | | Without rules | With rules | Against the network |
+|---|---|---|---|---|
+| 20 customers, large orders | Network | 9.07 / 11,327 | 13.87 / 16,055 | |
+| | Savings | 8.90 / 11,236 | 13.74 / 16,165 | 41 / 18 / 41 |
+| | GA | 8.92 / 11,252 | **13.30** / 15,989 | 82 / 14 / 4 |
+| 20 customers, normal orders | Network | 2.02 / 4,600 | 2.95 / 5,487 | |
+| | Savings | 2.00 / 4,582 | **2.72** / 5,466 | 66 / 25 / 9 |
+| | GA | 2.01 / 4,604 | 2.86 / 5,747 | 23 / 10 / 67 |
+| 50 customers, normal orders | Network | 4.18 / 7,951 | 6.83 / 10,894 | |
+| | Savings | 4.10 / 7,926 | **6.37** / 11,098 | 68 / 0 / 32 |
+| | GA | 4.31 / 8,700 | 6.48 / 12,272 | 39 / 0 / 61 |
+
+- **The rules are expensive.** The averages rise by 36–63% in trucks and 19–49% in distance.
+- **The network wins one case of six,** the same one as without the rules: large orders that may be split. It uses 0.17 ± 0.10 fewer trucks per problem than savings, and 0.48 ± 0.11 fewer than the GA.
+- **Savings uses the fewest trucks in all four cases with normal orders.** With splitting, the network needs 0.13 ± 0.07 more trucks with 20 customers and 0.12 ± 0.10 more with 50. With 50 it is still better on 52 problems of 100, 45 of them with the same number of trucks and a shorter distance.
+- **The GA wins on large whole orders,** with 0.57 ± 0.11 fewer trucks than the network and 0.44 ± 0.12 fewer than savings. Elsewhere its routes are the longest.
+- **The network is weakest on whole orders with 50 customers:** 0.46 ± 0.11 more trucks than savings, though its routes are 1.6 ± 0.9% shorter.
+- **The network used is not trained on normal orders.** With the rules and splitting, the demo always uses the one trained on large orders, because it can fill a truck with part of an order, and the page says that the problem differs from its training.
+
+`python scripts/run_demo_test.py --rules --report-only` prints these numbers from the saved runs.
