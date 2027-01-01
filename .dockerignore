@@ -11,6 +11,7 @@
 !results/route_L20_whole_1h.pt
 !results/fit_mlp.npz
 !results/test_demo.jsonl
+!results/test_demo_rules.jsonl
 !results/fit_model_small.pt
 !results/fit_baselines.json
 **/__pycache__

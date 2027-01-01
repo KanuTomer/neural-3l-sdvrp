@@ -9,6 +9,10 @@ Every method is used the way it was tested in stage 3 (scripts/run_split_test.py
 with splitting, the version the final test calls "with splitting"; without, the one ending in "+move".
 Only the GAs' number of generations can differ. Every truck is confirmed by the original packer.
 
+sample_problem and check_problem take rules=True for the realistic loading rules of stage 5 (weight, unloading order,
+upright boxes, support from below, fragile boxes). The goal is then fewest trucks first, then the shortest distance.
+solve needs no switch: the rules and the goal are part of the problem.
+
 With a search time (solve(..., search=5)) a method makes and cleans up many plans until the time is over, and the
 best one is the answer (the idea was tested in stage 7).
 """
@@ -18,18 +22,21 @@ import random
 import threading
 import time
 from contextlib import nullcontext
+from dataclasses import asdict
 from functools import lru_cache
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, Iterator
 
 import torch
 
 from routing3l.compiled_check import CompiledCheck, SplitCompiledCheck
-from routing3l.compiled_packer import fits_best_of_4
+from routing3l.compiled_packer import fits_best_of_4, fits_route
 from routing3l.ga_baseline_c import GAConfig
 from routing3l.ga_proposed import run_proposed
 from routing3l.heuristics import savings, two_opt
-from routing3l.instances import CONTAINER, GRID, Instance, generate_instance
+from routing3l.instances import CONTAINER, GRID, MAX_WEIGHT, Instance, generate_instance, make_realistic
+from routing3l.packer import GENDREAU
 from routing3l.route_model import RouteNet, build_routes
 from routing3l.simulator import InstanceBatch, MLPCheck
 from routing3l.solution import Stop, customer_of, direct_trips, evaluate_solution, with_trips
@@ -50,6 +57,9 @@ SEARCH, MAX_SEARCH = 5.0, 10.0  # seconds per method in the demo and the API: th
 STALE = 20  # stop early after this many rounds in a row without a new plan: a small problem runs out of them
 
 MAX_CUSTOMERS, MAX_BOXES, SMALLEST_BOX = 50, 30, 10.0  # limits for other people's problems (boxes per order; mm)
+# With the loading rules the time grows steeply with the boxes in one truck, so these limits are lower: boxes in all, and
+# boxes that could share a truck by volume, smallest first. Sample problems reach 360 and about 180.
+RULES_BOXES, RULES_TRUCK = 500, 200
 # Average order, as a share of the truck: 0.03-0.08 in normal problems and 0.20-0.30 in large ones.
 NORMAL_ORDERS, LARGE_ORDERS, BETWEEN = (0.025, 0.08), (0.20, 0.30), 0.12
 
@@ -83,14 +93,16 @@ def _sample_seed(number: int) -> int:
         return _middle_seeds[number]
 
 
-def sample_problem(kind: str, number: int) -> dict[str, Any]:
-    """A problem from the project's own generator with the depot near the middle of the map."""
+def sample_problem(kind: str, number: int, rules: bool = False) -> dict[str, Any]:
+    """A problem from the project's own generator with the depot near the middle of the map.
+    rules=True: the same customers and boxes, with weights, fragile boxes and the loading rules."""
     if kind not in KINDS:
         raise ValueError(f"Unknown kind of problem {kind!r}; choose from {', '.join(KINDS)}")
     if not 0 <= number < SAMPLES:
         raise ValueError(f"The problem number must be between 0 and {SAMPLES - 1}")
     customers, orders = KINDS[kind]
-    return {**generate_instance(customers, _sample_seed(number), orders=orders), "name": f"{kind} #{number}"}
+    data = {**generate_instance(customers, _sample_seed(number), orders=orders), "name": f"{kind} #{number}"}
+    return make_realistic(data) if rules else data
 
 
 def _number(value: Any, low: float, high: float, what: str) -> float:
@@ -106,18 +118,28 @@ def _field(data: Any, name: str, kind: type, what: str) -> Any:
     return value
 
 
-def check_problem(data: Any) -> dict[str, Any]:
+def check_problem(data: Any, rules: bool = False) -> dict[str, Any]:
     """The same layout as this project's problems: customers[0] is the depot, the others are numbered
-    1, 2, 3, ... and list their assigned_boxes. Anything else in the data is left out."""
+    1, 2, 3, ... and list their assigned_boxes. Anything else in the data is left out.
+
+    rules=True adds the loading rules, and keeps each box's "weight" (kg) and "fragile" (true or false). Both may be
+    missing: such a box weighs nothing and isn't fragile, and the copy's "notes" say how many there are. An order may
+    then be too big for one truck (solve sends full trucks first), but every single box must fit an empty one.
+    Without rules, "notes" is there only when the data has rules, to say that they aren't used."""
     customers = _field(data, "customers", list, "The problem")
     boxes = _field(data, "boxes", list, "The problem")
     if not 2 <= len(customers) - 1 <= MAX_CUSTOMERS:
         raise ValueError(f"The problem needs a depot and 2 to {MAX_CUSTOMERS} customers")
     if len(boxes) > MAX_CUSTOMERS * MAX_BOXES:
         raise ValueError("The problem has too many boxes")
-    if data.get("container", CONTAINER) != CONTAINER:
+    truck = data.get("container", CONTAINER)
+    limit = truck.get("max_weight", MAX_WEIGHT) if isinstance(truck, dict) else None
+    if not isinstance(truck, dict) or {k: v for k, v in truck.items() if k != "max_weight"} != CONTAINER:
         raise ValueError("Only one truck size is supported, because the networks know no other: "
                          + " x ".join(f"{CONTAINER[k]:g}" for k in "LWH") + " mm")
+    if rules and limit != MAX_WEIGHT:
+        raise ValueError(f"Only one weight limit is supported: max_weight must be {MAX_WEIGHT:g} (kg) or left out")
+    truck = {**CONTAINER, "max_weight": MAX_WEIGHT} if rules else dict(CONTAINER)
 
     sizes = {}
     for b in boxes:
@@ -126,6 +148,20 @@ def check_problem(data: Any) -> dict[str, Any]:
             raise ValueError(f"Box {box_id!r} is listed twice")
         sizes[box_id] = {"box_id": box_id, **{k: _number(b.get(k), SMALLEST_BOX, max(CONTAINER.values()), f"The {k} of box {box_id!r} (mm)")
                                              for k in ("length", "width", "height")}}
+        if rules and "weight" in b:
+            sizes[box_id]["weight"] = _number(b["weight"], 0, MAX_WEIGHT, f"The weight of box {box_id!r} (kg)")
+        if rules and "fragile" in b:
+            if not isinstance(b["fragile"], bool):
+                raise ValueError(f'"fragile" of box {box_id!r} must be true or false')
+            sizes[box_id]["fragile"] = b["fragile"]
+        if rules and not fits_route(truck, [[sizes[box_id]]], GENDREAU):
+            raise ValueError(f"Box {box_id!r} fits no empty truck under the loading rules")
+    if rules:
+        if len(sizes) > RULES_BOXES:
+            raise ValueError(f"With the loading rules a problem can have at most {RULES_BOXES} boxes")
+        volumes = accumulate(sorted(b["length"] * b["width"] * b["height"] for b in sizes.values()))
+        if sum(v <= CONTAINER["L"] * CONTAINER["W"] * CONTAINER["H"] for v in volumes) > RULES_TRUCK:
+            raise ValueError(f"The boxes are too small for the loading rules: more than {RULES_TRUCK} could share one truck")
     clean, free = [], set(sizes)
     for i, c in enumerate(customers):
         who = f"Customer {i}" if i else "The depot (the first in the list)"
@@ -139,15 +175,24 @@ def check_problem(data: Any) -> dict[str, Any]:
             if not isinstance(box_id, str) or box_id not in free:
                 raise ValueError(f"{who}: box {box_id!r} doesn't exist or is already in another order")
             free.remove(box_id)
-        if i and not fits_best_of_4(CONTAINER, [sizes[b] for b in own]):
+        if i and not rules and not fits_best_of_4(CONTAINER, [sizes[b] for b in own]):
             raise ValueError(f"{who}: the packer can't load this order in an empty truck")
         clean.append({"customer_id": i, "x": _number(c.get("x"), 0, GRID, f"{who}: x"), "y": _number(c.get("y"), 0, GRID, f"{who}: y"),
                       "is_depot": not i, "assigned_boxes": list(own)})
     if free:
         raise ValueError(f"Box {min(free)!r} belongs to no customer")
     name = data.get("name")
-    return {"name": name[:80] if isinstance(name, str) and name else "uploaded problem", "num_customers": len(clean) - 1,
-            "container": dict(CONTAINER), "customers": clean, "boxes": list(sizes.values())}
+    problem = {"name": name[:80] if isinstance(name, str) and name else "uploaded problem", "num_customers": len(clean) - 1,
+               "container": truck, "customers": clean, "boxes": list(sizes.values())}
+    if rules:
+        problem |= {"rules": asdict(GENDREAU), "goal": "trucks_then_distance"}
+        missing = {k: sum(k not in b for b in sizes.values()) for k in ("weight", "fragile")}
+        problem["notes"] = [f"{missing[k]} of {len(sizes)} boxes {what}" for k, what in
+                          (("weight", 'have no "weight", so they count as 0 kg.'),
+                           ("fragile", 'have no "fragile", so they count as not fragile.')) if missing[k]]
+    elif data.get("rules") is not None:
+        problem["notes"] = ["This problem comes with loading rules, but they were switched off."]
+    return problem
 
 
 # --- the network --------------------------------------------------------------------------------
@@ -360,3 +405,4 @@ def warm_up() -> None:
             solve(sample_problem(kind, 0), "network", split)
     for method in METHODS:
         solve(sample_problem("L20", 0), method, gens=1)
+        solve(sample_problem("R20", 0, rules=True), method, gens=1)

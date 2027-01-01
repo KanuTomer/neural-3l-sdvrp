@@ -7,13 +7,13 @@ It continues my dissertation on the 3D loading split delivery vehicle routing pr
 ## The problem
 - One depot, 20 or 50 customers, and 3D boxes for each customer. The goal is the shortest total distance.
 - Trucks are 4000 × 1800 × 1800 mm. The boxes are sized so that loading, not a box count, decides when a truck is full.
-- The packer keeps boxes inside the truck and stops them overlapping, with all 6 rotations allowed. Stages 1–4 do **not** check weight, support from below or unloading order. Stage 5 adds those rules as an option (below).
+- The packer keeps boxes inside the truck and stops them overlapping, with all 6 rotations allowed. Stages 1–4 do **not** check weight, support from below or unloading order. Stage 5 adds those rules as an option (below), and the demo has a switch for them.
 
 ## What's here
 1. **Fit predictors.** Packing is the slow part of the GA. A small network guesses where each truck fills up, and the packer confirms every truck. (A compiled packer has since made this step unnecessary.)
 2. **Neural route builder.** An attention model picks the next customer one at a time. It learns by reinforcement learning, with no example solutions. It solves each problem once from every starting customer and keeps the shortest result.
 3. **Methods to compare with.** The dissertation's baseline GA (baseline C) and its improved proposed model, nearest customer, and Clarke-Wright savings with 2-opt.
-4. **Demo.** A web app and an API: pick or upload a problem, let the network, savings and the proposed model solve it, follow each truck's route on a map, and watch its boxes load in 3D.
+4. **Demo.** A web app and an API: pick or upload a problem, let the network, savings and the proposed model solve it, follow each truck's route on a map, and watch its boxes load in 3D. A switch turns on the realistic loading rules.
 5. **Realistic loading (stage 5).**
    - **The rules:** an optional setting with the five rules of the published problem (Bortfeldt and Yi, 2020): weight limit, unloading order, boxes kept upright, 75% support from below, and fragile boxes.
    - **A stronger packer** for them: extreme points, where a box may rest across several boxes.
@@ -41,8 +41,8 @@ Or, after the setup below, `python -m app.api`. Then open http://localhost:7860 
 
 | | |
 |---|---|
-| `GET /api/problems/{kind}/{number}` | A sample problem: `L20` (20 customers, large orders), `R20` or `R50` (20 or 50 customers, normal orders) |
-| `POST /api/solve` | Solve a problem: `{"problem": ..., "method": "network", "split": true, "seconds": 5}`. `seconds` is the search time, at most 10. The answer has every route and where each box sits in its truck |
+| `GET /api/problems/{kind}/{number}` | A sample problem: `L20` (20 customers, large orders), `R20` or `R50` (20 or 50 customers, normal orders). `?rules=true` adds weights, fragile boxes and the loading rules |
+| `POST /api/solve` | Solve a problem: `{"problem": ..., "method": "network", "split": true, "rules": false, "seconds": 5}`. `seconds` is the search time, at most 10. With `"rules": true` the trucks follow the loading rules, and the goal is fewest trucks, then distance. The answer has every route and where each box sits in its truck |
 | `GET /api/methods`, `GET /api/health` | The methods, and whether the server is up |
 
 The demo needs no GPU. Baseline C is left out of it. [reports/stage4.md](reports/stage4.md) describes how it was built and checked.
@@ -77,6 +77,18 @@ Every truck in these results was confirmed by the real packer. Times are medians
 - **On normal orders** it isn't better than savings: 0.4% longer (±0.4) with 20 customers and level with 50 (0.2% longer, ±0.4).
 - **Every method gains from the extra time,** 1–5% on average, and savings gains more than the network. [reports/stage4.md](reports/stage4.md) has the details.
 
+**The demo with the loading rules on:** the same problems and the same 5 seconds, but now fewest trucks come first, then distance. Each cell is average trucks / distance:
+
+| | 20 customers, large orders | 20 customers, normal orders | 50 customers, normal orders |
+|---|---|---|---|
+| **Neural route builder** | **11.12** / 14,760 | 2.84 / 5,461 | 6.29 / 10,835 |
+| Savings (classical) | 11.29 / 14,956 | **2.71** / 5,437 | **6.17** / 10,946 |
+| Dissertation's proposed model (GA) | 11.60 / 15,786 | 2.83 / 5,765 | 6.32 / 12,341 |
+
+- **The rules are expensive:** 36–52% more trucks and 19–49% more distance than without them.
+- **On large orders** the network uses the fewest trucks: 0.17 fewer per problem than savings (±0.10) and 0.48 fewer than the GA (±0.11).
+- **On normal orders** savings uses the fewest. The network needs 0.13 more trucks per problem with 20 customers (±0.07) and 0.12 more with 50 (±0.10).
+
 **Published benchmark**, all 35 of Bortfeldt and Yi's problems (5–199 customers, up to 14,230 boxes) with the five loading rules. The goal is fewest trucks, then distance:
 
 | | Any order may be split: trucks | Distance | Split only when needed: trucks | Distance |
@@ -103,7 +115,7 @@ Every truck in these results was confirmed by the real packer. Times are medians
 | **Network only, many plans** | **10.89** / 14,529 | 2.72 / 5,420 | 6.02 / 10,536 |
 
 - **The hybrid isn't worth it.** It failed a success rule fixed before the test: it clearly beats the GA with savings plans on only one of the three sets, and never clearly beats the network without the GA.
-- **Cleaning up many plans is what helps.** Compared with cleaning up one plan, it saves the network 0.4–0.9 trucks per problem, and its routes are 4–8% shorter. Savings gains about as much. The demo now does this too, for 1 to 10 seconds per method. It runs without the loading rules and looks for the shortest distance, so these savings don't carry over to it.
+- **Cleaning up many plans is what helps.** Compared with cleaning up one plan, it saves the network 0.4–0.9 trucks per problem, and its routes are 4–8% shorter. Savings gains about as much. The demo now does this too, for 1 to 10 seconds per method. By default it runs without the loading rules and looks for the shortest distance, so these savings don't carry over to it.
 
 [reports/stage7.md](reports/stage7.md) has the full story.
 

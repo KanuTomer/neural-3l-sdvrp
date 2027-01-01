@@ -39,6 +39,10 @@ class SolveRequest(BaseModel):
                                                 "in the layout GET /api/problems/{kind}/{number} returns.")
     method: Literal[tuple(METHODS)] = "network"
     split: bool = Field(True, description="May an order be divided between trucks?")
+    rules: bool = Field(False, description='Use the realistic loading rules: at most 3,500 kg per truck, unloading order, '
+                                           'upright boxes, 75% support from below, and only fragile boxes on fragile ones. The '
+                                           'goal is then fewest trucks, then distance. A box may have a "weight" in kg and '
+                                           '"fragile" (true or false); without them it counts as 0 kg and not fragile.')
     seconds: float = Field(SEARCH, gt=0, le=MAX_SEARCH, description="How long to search. Every method makes many plans in "
                                                                     "this time and returns the best one.")
 
@@ -73,7 +77,8 @@ class Answer(BaseModel):
     split: bool
     gens: int | None = Field(description="Generations the genetic algorithm started")
     network: str | None = Field(description="The trained network that was used, if any")
-    notes: list[str] = Field(description="Ways in which this problem differs from the network's training problems")
+    notes: list[str] = Field(description="Missing weights, unused rules, and ways in which this problem "
+                                         "differs from the network's training problems")
     seconds: float = Field(description="Time to solve, without the final check")
     total_distance: float
     trucks: int
@@ -116,24 +121,26 @@ def methods() -> list[dict[str, Any]]:
 
 
 @api.get("/api/problems/{kind}/{number}")
-def problem(kind: Literal[tuple(KINDS)], number: int) -> dict[str, Any]:
-    """L20: 20 customers with large orders. R20 and R50: 20 or 50 customers with normal orders."""
+def problem(kind: Literal[tuple(KINDS)], number: int, rules: bool = False) -> dict[str, Any]:
+    """L20: 20 customers with large orders. R20 and R50: 20 or 50 customers with normal orders.
+    rules=true adds weights, fragile boxes and the loading rules; solve it with "rules": true as well."""
     if not 0 <= number < SAMPLES:
         raise HTTPException(422, f"The problem number must be between 0 and {SAMPLES - 1}")
-    return sample_problem(kind, number)
+    return sample_problem(kind, number, rules)
 
 
 @api.post("/api/solve", response_model=Answer)
 def solve_problem(request: SolveRequest) -> dict[str, Any]:
     """Every truck in the answer has been loaded by the packer. A problem that breaks a rule gets a 422 that says why."""
     try:
-        data = check_problem(request.problem)
+        data = check_problem(request.problem, request.rules)
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
     if not _turns.acquire(timeout=WAIT):
         raise HTTPException(503, "The server is busy; try again in a minute")
     try:
-        return solve(data, request.method, request.split, search=request.seconds)
+        answer = solve(data, request.method, request.split, search=request.seconds)
+        return {**answer, "notes": data.get("notes", []) + answer["notes"]}
     finally:
         _turns.release()
 
